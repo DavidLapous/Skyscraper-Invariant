@@ -68,6 +68,11 @@ int main() {
   hnf::find_scss_bruteforce(rank_three, partial, partial_selected, {{0, 0}, {2, 2}}, 3);
   check(partial[2][1].size() == 7, "partial nonempty cache trusted");
 
+  auto duplicate = hnf::enumerate_f2_subspaces(3, 3);
+  duplicate[2][1].back() = duplicate[2][1].front();
+  hnf::find_scss_bruteforce(rank_three, duplicate, partial_selected, {{0, 0}, {2, 2}}, 3);
+  check(duplicate[2][1].back().data != duplicate[2][1].front().data, "duplicate cache entry trusted");
+
   std::vector<hnf::HN_factors> rank_three_hn;
   hnf::F2Subspaces rank_three_cache;
   hnf::skyscraper_invariant(rank_three, rank_three_hn, rank_three_cache, {{0, 0}, {2, 2}}, 3);

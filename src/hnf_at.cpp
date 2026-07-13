@@ -1,5 +1,7 @@
 #include "hnf_at.hpp"
 
+#include <set>
+
 namespace hnf {
 
 namespace {
@@ -14,10 +16,45 @@ std::size_t f2_grassmannian_size(std::size_t rank, std::size_t dimension) {
     return counts[dimension];
 }
 
-bool has_complete_f2_cache(const F2Subspaces& subspaces, std::size_t rank) {
+bool is_canonical_f2_subspace(const SparseMatrix<int>& matrix, std::size_t rank, std::size_t dimension) {
+    if (matrix.get_num_rows() != static_cast<int>(rank) ||
+        matrix.get_num_cols() != static_cast<int>(dimension) || matrix.data.size() != dimension) return false;
+    std::vector<int> pivots;
+    pivots.reserve(dimension);
+    for (const auto& column : matrix.data) {
+        if (column.empty() || !std::is_sorted(column.begin(), column.end()) ||
+            std::adjacent_find(column.begin(), column.end()) != column.end() || column.front() < 0 ||
+            static_cast<std::size_t>(column.back()) >= rank || (!pivots.empty() && column.front() <= pivots.back())) {
+            return false;
+        }
+        pivots.push_back(column.front());
+    }
+    std::vector<bool> is_pivot(rank);
+    for (int pivot : pivots) is_pivot[pivot] = true;
+    for (std::size_t column = 0; column < dimension; ++column) {
+        for (auto entry = matrix.data[column].begin() + 1; entry != matrix.data[column].end(); ++entry) {
+            if (*entry <= pivots[column] || is_pivot[*entry]) return false;
+        }
+    }
+    return true;
+}
+
+bool has_complete_f2_cache(const F2Subspaces& subspaces, std::size_t rank, bool validate_entries) {
     if (subspaces.size() < rank || subspaces[rank - 1].size() != rank + 1) return false;
     for (std::size_t dimension = 0; dimension <= rank; ++dimension) {
         if (subspaces[rank - 1][dimension].size() != f2_grassmannian_size(rank, dimension)) return false;
+        if (!validate_entries) continue;
+        std::set<vec<vec<int>>> seen;
+        for (const auto& matrix : subspaces[rank - 1][dimension]) {
+            if (!is_canonical_f2_subspace(matrix, rank, dimension) || !seen.insert(matrix.data).second) return false;
+        }
+    }
+    return true;
+}
+
+bool has_complete_f2_cache_through(const F2Subspaces& subspaces, std::size_t rank, bool validate_entries) {
+    for (std::size_t current = 1; current <= rank; ++current) {
+        if (!has_complete_f2_cache(subspaces, current, validate_entries)) return false;
     }
     return true;
 }
@@ -178,11 +215,13 @@ void find_scss_of_dim(const R2Mat& X,
     }
 }
 
-Uni_B1 find_scss_bruteforce(const R2Mat& X,
+namespace {
+Uni_B1 find_scss_bruteforce_impl(const R2Mat& X,
         vec<vec<vec<SparseMatrix<int>>>>& subspaces,
         R2Mat& max_subspace,
         const pair<r2degree>& bounds,
-        std::size_t max_rank) {
+        std::size_t max_rank,
+        bool trusted_cache) {
     int k = X.get_num_rows();
     if (static_cast<std::size_t>(k) > max_rank) {
         throw std::length_error("ambient rank exceeds configured max_rank");
@@ -192,7 +231,7 @@ Uni_B1 find_scss_bruteforce(const R2Mat& X,
     if(k == 1){
         // Nothing to do?
     } else {
-        if (!has_complete_f2_cache(subspaces, k)) subspaces = enumerate_f2_subspaces(k, max_rank);
+        if (!has_complete_f2_cache(subspaces, k, !trusted_cache)) subspaces = enumerate_f2_subspaces(k, max_rank);
         for(size_t i = 1; i < subspaces[k-1].size(); i++){
             auto& grassmanian = subspaces[k-1][i];
             find_scss_of_dim(X, grassmanian, scss, max_subspace, bounds);
@@ -201,16 +240,22 @@ Uni_B1 find_scss_bruteforce(const R2Mat& X,
     return scss;
 }
 
-void skyscraper_invariant(const R2Mat& input,
+void skyscraper_invariant_impl(const R2Mat& input,
     vec<HN_factors>& result,
     vec<vec<vec<SparseMatrix<int>>>>& subspaces,
     const pair<r2degree>& bounds,
-    std::size_t max_rank) {
+    std::size_t max_rank,
+    bool trusted_cache) {
     if (static_cast<std::size_t>(input.get_num_rows()) > max_rank) {
         throw std::length_error("ambient rank exceeds configured max_rank");
     }
     
     R2Mat X = input;
+
+    if (X.get_num_rows() > 1 &&
+        !has_complete_f2_cache_through(subspaces, X.get_num_rows(), !trusted_cache)) {
+        subspaces = enumerate_f2_subspaces(X.get_num_rows(), max_rank);
+    }
 
     if(X.get_num_rows() ==1 ){
         Uni_B1 res(X);
@@ -223,13 +268,24 @@ void skyscraper_invariant(const R2Mat& input,
     result.reserve(X.get_num_rows());
     while(X.get_num_rows() > 0){
         R2Mat subspace;
-        result.back().emplace_back(find_scss_bruteforce(X, subspaces, subspace, bounds, max_rank));
+        result.back().emplace_back(find_scss_bruteforce_impl(X, subspaces, subspace, bounds, max_rank, true));
         if(result.back().back().d1.get_num_rows() == X.get_num_rows()){
             break;
         } else {
             X.quotient_by(subspace);
         }
     }
+}
+}  // namespace
+
+Uni_B1 find_scss_bruteforce(const R2Mat& X, F2Subspaces& subspaces, R2Mat& max_subspace,
+                            const pair<r2degree>& bounds, std::size_t max_rank) {
+    return find_scss_bruteforce_impl(X, subspaces, max_subspace, bounds, max_rank, false);
+}
+
+void skyscraper_invariant(const R2Mat& input, vec<HN_factors>& result, F2Subspaces& subspaces,
+                          const pair<r2degree>& bounds, std::size_t max_rank) {
+    skyscraper_invariant_impl(input, result, subspaces, bounds, max_rank, false);
 }
 
 GridResult fixed_grid_invariant(const std::vector<Presentation>& sources,
@@ -267,7 +323,7 @@ GridResult fixed_grid_invariant(const std::vector<Presentation>& sources,
                 }
                 if (induced.get_num_rows() > 0) {
                     vec<HN_factors> groups;
-                    skyscraper_invariant(induced, groups, subspaces, {lower, upper}, max_rank);
+                    skyscraper_invariant_impl(induced, groups, subspaces, {lower, upper}, max_rank, true);
                     for (const auto& local_group : groups) {
                         for (const auto& factor : local_group) {
                             factors.push_back({factor, group, order++});
