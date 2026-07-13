@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <fstream>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -123,7 +124,10 @@ int main() {
   check(hnf1.version == "HNF1" && !hnf1.grouping_lost, "HNF1 metadata");
   check(hnf1.result.x_grid == packed.x_grid && hnf1.result.y_grid == packed.y_grid &&
             hnf1.result.source_offsets == packed.source_offsets && hnf1.result.slopes == packed.slopes &&
-            hnf1.result.factor_group_ids == packed.factor_group_ids && hnf1.result.corners == packed.corners,
+            hnf1.result.factor_ranks == packed.factor_ranks &&
+            hnf1.result.factor_group_ids == packed.factor_group_ids &&
+            hnf1.result.staircase_offsets == packed.staircase_offsets &&
+            hnf1.result.corner_offsets == packed.corner_offsets && hnf1.result.corners == packed.corners,
         "HNF1 roundtrip");
 
   const std::string legacy_path = "skyscraper-core-test.HNF";
@@ -145,4 +149,37 @@ int main() {
   std::remove(hnf1_path.c_str());
   expect_throw<std::invalid_argument>([&] { hnf::write_sky(empty_piece, legacy_path, "HNF", "xy"); },
                                       "empty legacy piece accepted");
+
+  {
+    std::ofstream file(hnf1_path);
+    file << "HNF1\norientation,xy\nbounds,0,0,1,1\nx,0,1\ny,0,1\nF,0,1,0\nP,(1;1)\n";
+  }
+  expect_throw<std::invalid_argument>([&] { hnf::read_sky(hnf1_path, "xy"); }, "truncated HNF1 accepted");
+  std::remove(hnf1_path.c_str());
+
+  {
+    std::ofstream file(legacy_path);
+    file << "HNF\n2,2\n(0,0),(1,1),(1,1)\nG,0,0,(0,0)\n1\n";
+  }
+  expect_throw<std::invalid_argument>([&] { hnf::read_sky(legacy_path, "xy"); }, "empty legacy piece accepted");
+  std::remove(legacy_path.c_str());
+
+  {
+    std::ofstream file(legacy_path);
+    file << "preserve";
+  }
+  expect_throw<std::invalid_argument>([&] { hnf::write_sky(empty_piece, legacy_path, "HNF", "xy"); },
+                                      "invalid legacy write accepted");
+  std::ifstream preserved(legacy_path);
+  std::string preserved_content;
+  preserved >> preserved_content;
+  check(preserved_content == "preserve", "invalid write destroyed destination");
+  std::remove(legacy_path.c_str());
+
+  auto overflowing_grid = packed;
+  overflowing_grid.x_grid = {-std::numeric_limits<double>::max(), std::numeric_limits<double>::max()};
+  overflowing_grid.source_offsets = {0, 1};
+  overflowing_grid.source_offsets.resize(11, 1);
+  expect_throw<std::invalid_argument>([&] { hnf::filtered_landscape(overflowing_grid, 0, 1); },
+                                      "overflowing grid step accepted");
 }

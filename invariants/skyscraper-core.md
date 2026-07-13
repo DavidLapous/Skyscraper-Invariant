@@ -22,7 +22,7 @@ Search reconstructs the complete F2 Grassmannian for every current induced/quoti
 
 ## Landscape and serialization
 
-`filtered_landscape` evaluates packed staircase data on regular positive grids and returns contiguous level-major, y-major, x-minor values. Levels are nonincreasing. `HNF1` serialization preserves packed factors, groups, empty pieces, bounds, and either coordinate orientation. Legacy `HNF` roundtrips geometry but loses factor grouping and rejects empty pieces.
+`filtered_landscape` evaluates packed staircase data on regular positive grids and returns contiguous level-major, y-major, x-minor values. Levels are nonincreasing. `HNF1` serialization preserves packed factors, groups, empty pieces, bounds, and either coordinate orientation; a counted footer rejects truncated files. Legacy `HNF` roundtrips exactly representable regular-grid geometry but loses factor grouping and rejects empty pieces. Writes replace destinations atomically after complete temporary-file output.
 
 ## Oracle
 

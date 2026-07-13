@@ -1,8 +1,12 @@
 #include "skyscraper_core.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <cstdio>
 #include <fstream>
 #include <iomanip>
 #include <limits>
@@ -72,7 +76,9 @@ std::size_t grid_size(std::size_t nx, std::size_t ny) {
   if (ny != 0 && nx > std::numeric_limits<std::size_t>::max() / ny) {
     throw std::length_error("grid is too large");
   }
-  return nx * ny;
+  const std::size_t size = nx * ny;
+  if (size == std::numeric_limits<std::size_t>::max()) throw std::length_error("grid is too large");
+  return size;
 }
 
 void validate_grid_result(const GridResult& result) {
@@ -106,7 +112,8 @@ void validate_grid_result(const GridResult& result) {
   }
   for (const auto* grid : {&result.x_grid, &result.y_grid}) {
     for (std::size_t i = 1; i < grid->size(); ++i) {
-      if (!((*grid)[i] > (*grid)[i - 1])) {
+      const double step = (*grid)[i] - (*grid)[i - 1];
+      if (!(step > 0) || !std::isfinite(step)) {
         throw std::invalid_argument("grid axes must be strictly increasing");
       }
     }
@@ -114,10 +121,45 @@ void validate_grid_result(const GridResult& result) {
   const double width = result.measure_upper.first - result.measure_lower.first;
   const double height = result.measure_upper.second - result.measure_lower.second;
   if (!finite(result.measure_lower.first) || !finite(result.measure_lower.second) ||
-      !finite(result.measure_upper.first) || !finite(result.measure_upper.second) || !(width > 0) || !(height > 0)) {
+      !finite(result.measure_upper.first) || !finite(result.measure_upper.second) || !(width > 0) || !(height > 0) ||
+      !finite(width) || !finite(height)) {
     throw std::invalid_argument("measure bounds must define a finite nonempty rectangle");
   }
 }
+
+class AtomicOutput {
+ public:
+  explicit AtomicOutput(const std::string& filename) : filename_(filename) {
+    static std::atomic<std::uint64_t> counter{0};
+    const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+    temporary_ = filename + ".tmp." + std::to_string(nonce) + "." + std::to_string(counter++);
+    stream_.open(temporary_);
+    if (!stream_) throw std::runtime_error("cannot open temporary sky file for writing");
+  }
+
+  ~AtomicOutput() {
+    stream_.close();
+    if (!committed_) std::remove(temporary_.c_str());
+  }
+
+  std::ostream& stream() { return stream_; }
+
+  void commit() {
+    stream_.flush();
+    stream_.close();
+    if (!stream_) throw std::runtime_error("failed to write sky file");
+    if (std::rename(temporary_.c_str(), filename_.c_str()) != 0) {
+      throw std::runtime_error("failed to replace sky file");
+    }
+    committed_ = true;
+  }
+
+ private:
+  std::string filename_;
+  std::string temporary_;
+  std::ofstream stream_;
+  bool committed_ = false;
+};
 
 std::string trim(std::string value) {
   const auto first = std::find_if_not(value.begin(), value.end(), [](unsigned char c) { return std::isspace(c); });
@@ -241,6 +283,7 @@ SkyFile read_hnf1(std::istream& input, const std::string& orientation) {
   using Factor = std::tuple<std::size_t, double, std::size_t, std::vector<std::vector<Degree>>>;
   std::vector<Factor> factors;
   Factor* current = nullptr;
+  bool ended = false;
   while (std::getline(input, line)) {
     fields = split(line, ',');
     if (fields.size() == 4 && fields[0] == "F") {
@@ -255,14 +298,31 @@ SkyFile read_hnf1(std::istream& input, const std::string& orientation) {
       corners.reserve(fields.size() - 1);
       for (std::size_t i = 1; i < fields.size(); ++i) corners.push_back(parse_corner(fields[i], ';', orientation));
       std::get<3>(*current).push_back(std::move(corners));
+    } else if (fields.size() == 4 && fields[0] == "END") {
+      std::size_t pieces = 0;
+      std::size_t corners = 0;
+      for (const auto& factor : factors) {
+        pieces += std::get<3>(factor).size();
+        for (const auto& piece : std::get<3>(factor)) corners += piece.size();
+      }
+      if (parse_size(fields[1]) != factors.size() || parse_size(fields[2]) != pieces ||
+          parse_size(fields[3]) != corners) {
+        throw std::invalid_argument("incorrect HNF1 footer");
+      }
+      ended = true;
+      while (std::getline(input, line)) {
+        if (!trim(line).empty()) throw std::invalid_argument("records after HNF1 footer");
+      }
+      break;
     } else {
       throw std::invalid_argument("malformed HNF1 record");
     }
   }
+  if (!ended) throw std::invalid_argument("missing HNF1 footer");
   return {pack_factors(std::move(x_grid), std::move(y_grid), lower, upper, factors), "HNF1", false};
 }
 
-SkyFile read_legacy_hnf(std::istream& input, const std::string& orientation) {
+SkyFile read_legacy_hnf(std::istream& input, const std::string& orientation, std::size_t file_size) {
   std::string line;
   if (!std::getline(input, line)) throw std::invalid_argument("missing grid dimensions");
   auto fields = split(line, ',');
@@ -270,20 +330,30 @@ SkyFile read_legacy_hnf(std::istream& input, const std::string& orientation) {
   const std::size_t first_size = parse_size(fields[0]);
   const std::size_t second_size = parse_size(fields[1]);
   if (first_size == 0 || second_size == 0) throw std::invalid_argument("empty grid axis");
-  grid_size(first_size, second_size);
+  const std::size_t num_cells = grid_size(first_size, second_size);
+  if (num_cells > file_size) throw std::length_error("declared grid exceeds file size");
 
   if (!std::getline(input, line)) throw std::invalid_argument("missing lattice data");
   static const std::regex pair_pattern(R"(\(\s*([^,()]+)\s*,\s*([^()]+)\s*\))");
   std::vector<Degree> pairs;
+  std::size_t consumed = 0;
   for (auto it = std::sregex_iterator(line.begin(), line.end(), pair_pattern); it != std::sregex_iterator(); ++it) {
+    const std::string separator = trim(line.substr(consumed, it->position() - consumed));
+    if ((!pairs.empty() && separator != ",") || (pairs.empty() && !separator.empty())) {
+      throw std::invalid_argument("malformed lattice data");
+    }
     pairs.emplace_back(parse_double((*it)[1]), parse_double((*it)[2]));
+    consumed = it->position() + it->length();
   }
-  if (pairs.size() != 3 || pairs[2].first <= 0 || pairs[2].second <= 0) {
+  if (pairs.size() != 3 || !trim(line.substr(consumed)).empty() || pairs[2].first <= 0 || pairs[2].second <= 0) {
     throw std::invalid_argument("malformed lattice data");
   }
   std::vector<double> first(first_size), second(second_size);
   for (std::size_t i = 0; i < first_size; ++i) first[i] = pairs[0].first + i * pairs[2].first;
   for (std::size_t i = 0; i < second_size; ++i) second[i] = pairs[0].second + i * pairs[2].second;
+  if (pairs[1].first != first.back() || pairs[1].second != second.back()) {
+    throw std::invalid_argument("lattice endpoint does not match dimensions and step");
+  }
   auto x_grid = orientation == "xy" ? first : second;
   auto y_grid = orientation == "xy" ? second : first;
 
@@ -303,12 +373,14 @@ SkyFile read_legacy_hnf(std::istream& input, const std::string& orientation) {
       const std::size_t i = parse_size(line.substr(2, first_comma - 2));
       const std::size_t j = parse_size(line.substr(first_comma + 1, second_comma - first_comma - 1));
       if (i >= first_size || j >= second_size) throw std::invalid_argument("invalid grid cell");
+      const Degree shown = parse_corner(line.substr(second_comma + 1), ',', "xy");
+      if (shown != Degree{first[i], second[j]}) throw std::invalid_argument("grid coordinate does not match index");
       cell = orientation == "xy" ? j * first_size + i : i * x_grid.size() + j;
       have_cell = true;
       continue;
     }
     fields = split(line, ',');
-    if (!have_cell || fields.empty()) throw std::invalid_argument("factor without grid cell");
+    if (!have_cell || fields.size() < 2) throw std::invalid_argument("factor without corners or grid cell");
     std::vector<Degree> corners;
     corners.reserve(fields.size() - 1);
     for (std::size_t i = 1; i < fields.size(); ++i) corners.push_back(parse_corner(fields[i], ';', orientation));
@@ -412,8 +484,9 @@ void write_sky(const GridResult& result,
       if (grid.size() < 2) throw std::invalid_argument("legacy HNF requires at least two points per grid axis");
       const double step = grid[1] - grid[0];
       if (!(step > 0)) throw std::invalid_argument("legacy HNF requires regular grids with positive steps");
+      if (!std::isfinite(step)) throw std::invalid_argument("legacy HNF requires regular grids with positive steps");
       for (std::size_t i = 1; i < grid.size(); ++i) {
-        if (std::abs((grid[i] - grid[i - 1]) - step) > 1e-8 + 1e-5 * std::abs(step)) {
+        if (grid[i] != grid.front() + i * step) {
           throw std::invalid_argument("legacy HNF requires regular grids with positive steps");
         }
       }
@@ -426,8 +499,8 @@ void write_sky(const GridResult& result,
     }
   }
 
-  std::ofstream output(filename);
-  if (!output) throw std::runtime_error("cannot open sky file for writing: " + filename);
+  AtomicOutput file(filename);
+  std::ostream& output = file.stream();
   if (version == "HNF1") {
     output << "HNF1\norientation," << orientation << "\nbounds," << number(result.measure_lower.first) << ','
            << number(result.measure_lower.second) << ',' << number(result.measure_upper.first) << ','
@@ -452,6 +525,8 @@ void write_sky(const GridResult& result,
         }
       }
     }
+    output << "END," << result.slopes.size() << ',' << result.staircase_offsets.back() << ',' << result.corners.size()
+           << '\n';
   } else {
     output << "HNF\n"
            << first.size() << ',' << second.size() << "\n(" << number(first.front()) << ", " << number(second.front())
@@ -480,28 +555,35 @@ void write_sky(const GridResult& result,
       }
     }
   }
-  if (!output) throw std::runtime_error("failed to write sky file: " + filename);
+  file.commit();
 }
 
 SkyFile read_sky(const std::string& filename, const std::string& orientation) {
   validate_orientation(orientation);
   std::ifstream input(filename);
   if (!input) throw std::runtime_error("cannot open sky file: " + filename);
+  input.seekg(0, std::ios::end);
+  const auto file_end = input.tellg();
+  if (file_end < 0 || static_cast<std::uintmax_t>(file_end) > std::numeric_limits<std::size_t>::max()) {
+    throw std::length_error("sky file is too large");
+  }
+  const std::size_t file_size = static_cast<std::size_t>(file_end);
+  input.seekg(0);
   std::string header;
   if (!std::getline(input, header)) throw std::invalid_argument("empty sky file");
   header = trim(std::move(header));
   if (header == "HNF1") {
     try {
       return read_hnf1(input, orientation);
-    } catch (const std::invalid_argument& error) {
+    } catch (const std::exception& error) {
       if (std::string(error.what()).rfind("HNF1 orientation", 0) == 0) throw;
       throw std::invalid_argument("Malformed HNF1 sky file");
     }
   }
   if (header == "HNF") {
     try {
-      return read_legacy_hnf(input, orientation);
-    } catch (const std::invalid_argument&) {
+      return read_legacy_hnf(input, orientation, file_size);
+    } catch (const std::exception&) {
       throw std::invalid_argument("Malformed legacy HNF sky file");
     }
   }
