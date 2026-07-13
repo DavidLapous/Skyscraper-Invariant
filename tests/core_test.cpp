@@ -61,7 +61,13 @@ int main() {
   check(maximal.d1.get_num_rows() == 2, "equal-slope maximal tied sum not selected");
   check(truncated.back().size() == 3, "same-sized truncated cache trusted");
 
+  auto partial = hnf::enumerate_f2_subspaces(3, 3);
+  partial[2][1].pop_back();
   auto rank_three = interval(3);
+  hnf::Presentation partial_selected;
+  hnf::find_scss_bruteforce(rank_three, partial, partial_selected, {{0, 0}, {2, 2}}, 3);
+  check(partial[2][1].size() == 7, "partial nonempty cache trusted");
+
   std::vector<hnf::HN_factors> rank_three_hn;
   hnf::F2Subspaces rank_three_cache;
   hnf::skyscraper_invariant(rank_three, rank_three_hn, rank_three_cache, {{0, 0}, {2, 2}}, 3);

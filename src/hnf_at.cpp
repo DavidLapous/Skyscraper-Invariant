@@ -2,6 +2,27 @@
 
 namespace hnf {
 
+namespace {
+std::size_t f2_grassmannian_size(std::size_t rank, std::size_t dimension) {
+    std::vector<std::size_t> counts(dimension + 1);
+    counts[0] = 1;
+    for (std::size_t n = 1; n <= rank; ++n) {
+        for (std::size_t k = std::min(n, dimension); k > 0; --k) {
+            counts[k] += (std::size_t{1} << (n - k)) * counts[k - 1];
+        }
+    }
+    return counts[dimension];
+}
+
+bool has_complete_f2_cache(const F2Subspaces& subspaces, std::size_t rank) {
+    if (subspaces.size() < rank || subspaces[rank - 1].size() != rank + 1) return false;
+    for (std::size_t dimension = 0; dimension <= rank; ++dimension) {
+        if (subspaces[rank - 1][dimension].size() != f2_grassmannian_size(rank, dimension)) return false;
+    }
+    return true;
+}
+}  // namespace
+
 HN_factors split_into_intervals(Uni_B1& stable_module){
     R2Mat pres = stable_module.d1;
     HN_factors intervals;
@@ -171,11 +192,7 @@ Uni_B1 find_scss_bruteforce(const R2Mat& X,
     if(k == 1){
         // Nothing to do?
     } else {
-        const bool incomplete_cache = subspaces.size() < static_cast<std::size_t>(k) ||
-                                      subspaces[k - 1].size() != static_cast<std::size_t>(k + 1) ||
-                                      std::any_of(subspaces[k - 1].begin(), subspaces[k - 1].end(),
-                                                  [](const auto& dimension) { return dimension.empty(); });
-        if (incomplete_cache) subspaces = enumerate_f2_subspaces(k, max_rank);
+        if (!has_complete_f2_cache(subspaces, k)) subspaces = enumerate_f2_subspaces(k, max_rank);
         for(size_t i = 1; i < subspaces[k-1].size(); i++){
             auto& grassmanian = subspaces[k-1][i];
             find_scss_of_dim(X, grassmanian, scss, max_subspace, bounds);
