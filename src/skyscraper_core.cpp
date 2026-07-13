@@ -1,20 +1,29 @@
 #include "skyscraper_core.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <fstream>
+#include <iomanip>
+#include <limits>
+#include <regex>
+#include <sstream>
 #include <stdexcept>
+#include <tuple>
 
 namespace hnf {
 
 double normalized_support_area(const std::vector<std::vector<Degree>>& degree_blocks,
-                               const Degree& lower, const Degree& upper) {
+                               const Degree& lower,
+                               const Degree& upper) {
   const double width = upper.first - lower.first;
   const double height = upper.second - lower.second;
   const double rectangle_area = width * height;
   if (!std::isfinite(lower.first) || !std::isfinite(lower.second) || !std::isfinite(upper.first) ||
       !std::isfinite(upper.second) || width <= 0 || height <= 0 || !std::isfinite(rectangle_area) ||
       rectangle_area <= 0) {
-    throw std::invalid_argument("support rectangle must be finite with upper coordinates greater than lower coordinates");
+    throw std::invalid_argument(
+        "support rectangle must be finite with upper coordinates greater than lower coordinates");
   }
   if (degree_blocks.empty()) {
     throw std::invalid_argument("free resolution must contain at least one degree block");
@@ -49,6 +58,454 @@ F2Subspaces enumerate_f2_subspaces(std::size_t ambient_rank, std::size_t max_ran
     return {};
   }
   return graded_linalg::sparse_seperated_grassmannians<int>(static_cast<int>(ambient_rank));
+}
+
+namespace {
+
+void validate_orientation(const std::string& orientation) {
+  if (orientation != "xy" && orientation != "yx") {
+    throw std::invalid_argument("orientation must be 'xy' or 'yx'");
+  }
+}
+
+std::size_t grid_size(std::size_t nx, std::size_t ny) {
+  if (ny != 0 && nx > std::numeric_limits<std::size_t>::max() / ny) {
+    throw std::length_error("grid is too large");
+  }
+  return nx * ny;
+}
+
+void validate_grid_result(const GridResult& result) {
+  const std::size_t num_cells = grid_size(result.x_grid.size(), result.y_grid.size());
+  if (result.x_grid.empty() || result.y_grid.empty() || result.source_offsets.size() != num_cells + 1 ||
+      result.source_offsets.front() != 0 || result.source_offsets.back() != result.slopes.size() ||
+      result.factor_ranks.size() != result.slopes.size() || result.factor_group_ids.size() != result.slopes.size() ||
+      result.staircase_offsets.size() != result.slopes.size() + 1 || result.staircase_offsets.front() != 0 ||
+      result.corner_offsets.size() != result.staircase_offsets.back() + 1 || result.corner_offsets.front() != 0 ||
+      result.corner_offsets.back() != result.corners.size()) {
+    throw std::invalid_argument("invalid packed skyscraper invariant");
+  }
+  if (!std::is_sorted(result.source_offsets.begin(), result.source_offsets.end()) ||
+      !std::is_sorted(result.staircase_offsets.begin(), result.staircase_offsets.end()) ||
+      !std::is_sorted(result.corner_offsets.begin(), result.corner_offsets.end())) {
+    throw std::invalid_argument("packed offsets must be nondecreasing");
+  }
+  for (std::size_t factor = 0; factor < result.slopes.size(); ++factor) {
+    if (result.staircase_offsets[factor + 1] - result.staircase_offsets[factor] != result.factor_ranks[factor]) {
+      throw std::invalid_argument("factor rank does not match staircase count");
+    }
+  }
+  const auto finite = [](double value) { return std::isfinite(value); };
+  if (!std::all_of(result.x_grid.begin(), result.x_grid.end(), finite) ||
+      !std::all_of(result.y_grid.begin(), result.y_grid.end(), finite) ||
+      !std::all_of(result.slopes.begin(), result.slopes.end(), finite) ||
+      !std::all_of(result.corners.begin(), result.corners.end(), [&](const Degree& corner) {
+        return finite(corner.first) && finite(corner.second);
+      })) {
+    throw std::invalid_argument("grids, slopes, and corners must be finite");
+  }
+  for (const auto* grid : {&result.x_grid, &result.y_grid}) {
+    for (std::size_t i = 1; i < grid->size(); ++i) {
+      if (!((*grid)[i] > (*grid)[i - 1])) {
+        throw std::invalid_argument("grid axes must be strictly increasing");
+      }
+    }
+  }
+  const double width = result.measure_upper.first - result.measure_lower.first;
+  const double height = result.measure_upper.second - result.measure_lower.second;
+  if (!finite(result.measure_lower.first) || !finite(result.measure_lower.second) ||
+      !finite(result.measure_upper.first) || !finite(result.measure_upper.second) || !(width > 0) || !(height > 0)) {
+    throw std::invalid_argument("measure bounds must define a finite nonempty rectangle");
+  }
+}
+
+std::string trim(std::string value) {
+  const auto first = std::find_if_not(value.begin(), value.end(), [](unsigned char c) { return std::isspace(c); });
+  const auto last =
+      std::find_if_not(value.rbegin(), value.rend(), [](unsigned char c) { return std::isspace(c); }).base();
+  return first < last ? std::string(first, last) : std::string();
+}
+
+std::vector<std::string> split(const std::string& value, char delimiter) {
+  std::vector<std::string> fields;
+  std::istringstream stream(value);
+  std::string field;
+  while (std::getline(stream, field, delimiter)) fields.push_back(trim(std::move(field)));
+  return fields;
+}
+
+double parse_double(const std::string& value) {
+  try {
+    const std::string stripped = trim(value);
+    std::size_t position = 0;
+    const double parsed = std::stod(stripped, &position);
+    if (position != stripped.size() || !std::isfinite(parsed)) throw std::invalid_argument("invalid finite number");
+    return parsed;
+  } catch (const std::exception&) {
+    throw std::invalid_argument("invalid finite number");
+  }
+}
+
+std::size_t parse_size(const std::string& value) {
+  try {
+    const std::string stripped = trim(value);
+    if (stripped.empty() || stripped.front() == '-') throw std::invalid_argument("invalid nonnegative integer");
+    std::size_t position = 0;
+    const auto parsed = std::stoull(stripped, &position);
+    if (position != stripped.size() || parsed > std::numeric_limits<std::size_t>::max()) {
+      throw std::invalid_argument("invalid nonnegative integer");
+    }
+    return static_cast<std::size_t>(parsed);
+  } catch (const std::exception&) {
+    throw std::invalid_argument("invalid nonnegative integer");
+  }
+}
+
+Degree parse_corner(const std::string& value, char delimiter, const std::string& orientation) {
+  const std::string stripped = trim(value);
+  if (stripped.size() < 3 || stripped.front() != '(' || stripped.back() != ')') {
+    throw std::invalid_argument("malformed corner");
+  }
+  const auto fields = split(stripped.substr(1, stripped.size() - 2), delimiter);
+  if (fields.size() != 2) throw std::invalid_argument("malformed corner");
+  const Degree corner{parse_double(fields[0]), parse_double(fields[1])};
+  return orientation == "xy" ? corner : Degree{corner.second, corner.first};
+}
+
+std::string number(double value) {
+  std::ostringstream stream;
+  stream << std::setprecision(std::numeric_limits<double>::max_digits10) << value;
+  return stream.str();
+}
+
+GridResult pack_factors(
+    std::vector<double> x_grid,
+    std::vector<double> y_grid,
+    const Degree& lower,
+    const Degree& upper,
+    const std::vector<std::tuple<std::size_t, double, std::size_t, std::vector<std::vector<Degree>>>>& factors) {
+  GridResult result;
+  result.x_grid = std::move(x_grid);
+  result.y_grid = std::move(y_grid);
+  result.measure_lower = lower;
+  result.measure_upper = upper;
+  result.source_offsets.push_back(0);
+  result.staircase_offsets.push_back(0);
+  result.corner_offsets.push_back(0);
+  std::size_t position = 0;
+  for (std::size_t cell = 0; cell < grid_size(result.x_grid.size(), result.y_grid.size()); ++cell) {
+    while (position < factors.size() && std::get<0>(factors[position]) == cell) {
+      const auto& [factor_cell, slope, group, pieces] = factors[position++];
+      (void)factor_cell;
+      result.slopes.push_back(slope);
+      result.factor_ranks.push_back(pieces.size());
+      result.factor_group_ids.push_back(group);
+      for (const auto& piece : pieces) {
+        result.corners.insert(result.corners.end(), piece.begin(), piece.end());
+        result.corner_offsets.push_back(result.corners.size());
+      }
+      result.staircase_offsets.push_back(result.staircase_offsets.back() + pieces.size());
+    }
+    result.source_offsets.push_back(result.slopes.size());
+  }
+  validate_grid_result(result);
+  return result;
+}
+
+SkyFile read_hnf1(std::istream& input, const std::string& orientation) {
+  std::string line;
+  if (!std::getline(input, line) || trim(line) != "orientation," + orientation) {
+    throw std::invalid_argument("HNF1 orientation does not match requested orientation");
+  }
+  if (!std::getline(input, line)) throw std::invalid_argument("missing bounds");
+  auto fields = split(line, ',');
+  if (fields.size() != 5 || fields[0] != "bounds") throw std::invalid_argument("malformed bounds");
+  const Degree lower{parse_double(fields[1]), parse_double(fields[2])};
+  const Degree upper{parse_double(fields[3]), parse_double(fields[4])};
+
+  auto read_axis = [&](const char* name) {
+    if (!std::getline(input, line)) throw std::invalid_argument("missing grid axis");
+    const auto axis_fields = split(line, ',');
+    if (axis_fields.size() < 2 || axis_fields[0] != name) throw std::invalid_argument("malformed grid axis");
+    std::vector<double> axis;
+    axis.reserve(axis_fields.size() - 1);
+    for (std::size_t i = 1; i < axis_fields.size(); ++i) axis.push_back(parse_double(axis_fields[i]));
+    return axis;
+  };
+  auto first = read_axis("x");
+  auto second = read_axis("y");
+  auto x_grid = orientation == "xy" ? first : second;
+  auto y_grid = orientation == "xy" ? second : first;
+  const std::size_t num_cells = grid_size(x_grid.size(), y_grid.size());
+
+  using Factor = std::tuple<std::size_t, double, std::size_t, std::vector<std::vector<Degree>>>;
+  std::vector<Factor> factors;
+  Factor* current = nullptr;
+  while (std::getline(input, line)) {
+    fields = split(line, ',');
+    if (fields.size() == 4 && fields[0] == "F") {
+      const std::size_t cell = parse_size(fields[1]);
+      if (cell >= num_cells || (!factors.empty() && cell < std::get<0>(factors.back()))) {
+        throw std::invalid_argument("invalid factor cell");
+      }
+      factors.emplace_back(cell, parse_double(fields[2]), parse_size(fields[3]), std::vector<std::vector<Degree>>{});
+      current = &factors.back();
+    } else if (!fields.empty() && fields[0] == "P" && current != nullptr) {
+      std::vector<Degree> corners;
+      corners.reserve(fields.size() - 1);
+      for (std::size_t i = 1; i < fields.size(); ++i) corners.push_back(parse_corner(fields[i], ';', orientation));
+      std::get<3>(*current).push_back(std::move(corners));
+    } else {
+      throw std::invalid_argument("malformed HNF1 record");
+    }
+  }
+  return {pack_factors(std::move(x_grid), std::move(y_grid), lower, upper, factors), "HNF1", false};
+}
+
+SkyFile read_legacy_hnf(std::istream& input, const std::string& orientation) {
+  std::string line;
+  if (!std::getline(input, line)) throw std::invalid_argument("missing grid dimensions");
+  auto fields = split(line, ',');
+  if (fields.size() != 2) throw std::invalid_argument("malformed grid dimensions");
+  const std::size_t first_size = parse_size(fields[0]);
+  const std::size_t second_size = parse_size(fields[1]);
+  if (first_size == 0 || second_size == 0) throw std::invalid_argument("empty grid axis");
+  grid_size(first_size, second_size);
+
+  if (!std::getline(input, line)) throw std::invalid_argument("missing lattice data");
+  static const std::regex pair_pattern(R"(\(\s*([^,()]+)\s*,\s*([^()]+)\s*\))");
+  std::vector<Degree> pairs;
+  for (auto it = std::sregex_iterator(line.begin(), line.end(), pair_pattern); it != std::sregex_iterator(); ++it) {
+    pairs.emplace_back(parse_double((*it)[1]), parse_double((*it)[2]));
+  }
+  if (pairs.size() != 3 || pairs[2].first <= 0 || pairs[2].second <= 0) {
+    throw std::invalid_argument("malformed lattice data");
+  }
+  std::vector<double> first(first_size), second(second_size);
+  for (std::size_t i = 0; i < first_size; ++i) first[i] = pairs[0].first + i * pairs[2].first;
+  for (std::size_t i = 0; i < second_size; ++i) second[i] = pairs[0].second + i * pairs[2].second;
+  auto x_grid = orientation == "xy" ? first : second;
+  auto y_grid = orientation == "xy" ? second : first;
+
+  using Factor = std::tuple<std::size_t, double, std::size_t, std::vector<std::vector<Degree>>>;
+  std::vector<Factor> factors;
+  std::size_t cell = 0;
+  bool have_cell = false;
+  while (std::getline(input, line)) {
+    line = trim(std::move(line));
+    if (line.empty()) continue;
+    if (line.rfind("G,", 0) == 0) {
+      const std::size_t first_comma = line.find(',', 2);
+      const std::size_t second_comma = line.find(',', first_comma + 1);
+      if (first_comma == std::string::npos || second_comma == std::string::npos) {
+        throw std::invalid_argument("malformed grid record");
+      }
+      const std::size_t i = parse_size(line.substr(2, first_comma - 2));
+      const std::size_t j = parse_size(line.substr(first_comma + 1, second_comma - first_comma - 1));
+      if (i >= first_size || j >= second_size) throw std::invalid_argument("invalid grid cell");
+      cell = orientation == "xy" ? j * first_size + i : i * x_grid.size() + j;
+      have_cell = true;
+      continue;
+    }
+    fields = split(line, ',');
+    if (!have_cell || fields.empty()) throw std::invalid_argument("factor without grid cell");
+    std::vector<Degree> corners;
+    corners.reserve(fields.size() - 1);
+    for (std::size_t i = 1; i < fields.size(); ++i) corners.push_back(parse_corner(fields[i], ';', orientation));
+    factors.emplace_back(
+        cell, parse_double(fields[0]), factors.size(), std::vector<std::vector<Degree>>{std::move(corners)});
+  }
+  std::stable_sort(factors.begin(), factors.end(), [](const Factor& left, const Factor& right) {
+    return std::get<0>(left) < std::get<0>(right);
+  });
+  const Degree lower{x_grid.front(), y_grid.front()};
+  const Degree upper{x_grid.back(), y_grid.back()};
+  return {pack_factors(std::move(x_grid), std::move(y_grid), lower, upper, factors), "HNF", true};
+}
+
+}  // namespace
+
+std::vector<double> filtered_landscape(const GridResult& result, double theta, std::size_t levels) {
+  validate_grid_result(result);
+  if (!std::isfinite(theta)) throw std::invalid_argument("theta must be finite");
+  if (levels == 0) throw std::invalid_argument("levels must be positive");
+  if (result.x_grid.size() < 2 || result.y_grid.size() < 2) {
+    throw std::invalid_argument("filtered landscape requires at least two points per grid axis");
+  }
+  const double step_x = result.x_grid[1] - result.x_grid[0];
+  const double step_y = result.y_grid[1] - result.y_grid[0];
+  const auto regular = [](const std::vector<double>& grid, double step) {
+    if (!(step > 0)) return false;
+    for (std::size_t i = 1; i < grid.size(); ++i) {
+      const double current = grid[i] - grid[i - 1];
+      if (std::abs(current - step) > 1e-8 + 1e-5 * std::abs(step)) return false;
+    }
+    return true;
+  };
+  if (!regular(result.x_grid, step_x) || !regular(result.y_grid, step_y)) {
+    throw std::invalid_argument("filtered landscape requires regular grids with positive steps");
+  }
+
+  const std::size_t nx = result.x_grid.size();
+  const std::size_t ny = result.y_grid.size();
+  const std::size_t num_cells = grid_size(nx, ny);
+  if (levels > std::numeric_limits<std::size_t>::max() / num_cells) {
+    throw std::length_error("landscape is too large");
+  }
+  std::vector<double> output(levels * num_cells, 0.0);
+  const double direction_slope = step_y / step_x;
+  std::vector<double> lengths;
+  for (std::size_t iy = 0; iy < ny; ++iy) {
+    for (std::size_t ix = 0; ix < nx; ++ix) {
+      lengths.clear();
+      const std::size_t cell = iy * nx + ix;
+      for (std::size_t factor = result.source_offsets[cell]; factor < result.source_offsets[cell + 1]; ++factor) {
+        if (result.slopes[factor] < theta) continue;
+        for (std::size_t piece = result.staircase_offsets[factor]; piece < result.staircase_offsets[factor + 1];
+             ++piece) {
+          if (result.corner_offsets[piece] == result.corner_offsets[piece + 1]) continue;
+          double length = std::numeric_limits<double>::infinity();
+          for (std::size_t corner = result.corner_offsets[piece]; corner < result.corner_offsets[piece + 1]; ++corner) {
+            length = std::min(length,
+                              std::max(result.corners[corner].first - result.x_grid[ix],
+                                       (result.corners[corner].second - result.y_grid[iy]) / direction_slope));
+          }
+          lengths.push_back(length);
+        }
+      }
+      std::sort(lengths.begin(), lengths.end(), std::greater<double>());
+      for (std::size_t level = 0; level < std::min(levels, lengths.size()); ++level) {
+        const double half_length = lengths[level] / 2;
+        for (std::size_t offset = 0; ix + offset < nx && iy + offset < ny; ++offset) {
+          const double value = std::max(0.0, half_length - std::abs(half_length - offset * step_x));
+          const std::size_t index = level * num_cells + (iy + offset) * nx + ix + offset;
+          output[index] = std::max(output[index], value);
+          if (offset != 0 && value == 0) break;
+        }
+      }
+    }
+  }
+  for (std::size_t level = 1; level < levels; ++level) {
+    for (std::size_t cell = 0; cell < num_cells; ++cell) {
+      output[level * num_cells + cell] =
+          std::min(output[(level - 1) * num_cells + cell], output[level * num_cells + cell]);
+    }
+  }
+  return output;
+}
+
+void write_sky(const GridResult& result,
+               const std::string& filename,
+               const std::string& version,
+               const std::string& orientation) {
+  validate_orientation(orientation);
+  validate_grid_result(result);
+  if (version != "HNF" && version != "HNF1") throw std::invalid_argument("version must be 'HNF' or 'HNF1'");
+
+  const bool swap = orientation == "yx";
+  const auto& first = swap ? result.y_grid : result.x_grid;
+  const auto& second = swap ? result.x_grid : result.y_grid;
+  double first_step = 0;
+  double second_step = 0;
+  if (version == "HNF") {
+    const auto regular_step = [](const std::vector<double>& grid) {
+      if (grid.size() < 2) throw std::invalid_argument("legacy HNF requires at least two points per grid axis");
+      const double step = grid[1] - grid[0];
+      if (!(step > 0)) throw std::invalid_argument("legacy HNF requires regular grids with positive steps");
+      for (std::size_t i = 1; i < grid.size(); ++i) {
+        if (std::abs((grid[i] - grid[i - 1]) - step) > 1e-8 + 1e-5 * std::abs(step)) {
+          throw std::invalid_argument("legacy HNF requires regular grids with positive steps");
+        }
+      }
+      return step;
+    };
+    first_step = regular_step(first);
+    second_step = regular_step(second);
+    if (std::adjacent_find(result.corner_offsets.begin(), result.corner_offsets.end()) != result.corner_offsets.end()) {
+      throw std::invalid_argument("legacy HNF cannot encode staircases without relation corners; use HNF1");
+    }
+  }
+
+  std::ofstream output(filename);
+  if (!output) throw std::runtime_error("cannot open sky file for writing: " + filename);
+  if (version == "HNF1") {
+    output << "HNF1\norientation," << orientation << "\nbounds," << number(result.measure_lower.first) << ','
+           << number(result.measure_lower.second) << ',' << number(result.measure_upper.first) << ','
+           << number(result.measure_upper.second) << "\nx";
+    for (double value : first) output << ',' << number(value);
+    output << "\ny";
+    for (double value : second) output << ',' << number(value);
+    output << '\n';
+    for (std::size_t cell = 0; cell + 1 < result.source_offsets.size(); ++cell) {
+      for (std::size_t factor = result.source_offsets[cell]; factor < result.source_offsets[cell + 1]; ++factor) {
+        output << "F," << cell << ',' << number(result.slopes[factor]) << ',' << result.factor_group_ids[factor]
+               << '\n';
+        for (std::size_t piece = result.staircase_offsets[factor]; piece < result.staircase_offsets[factor + 1];
+             ++piece) {
+          output << 'P';
+          for (std::size_t corner = result.corner_offsets[piece]; corner < result.corner_offsets[piece + 1]; ++corner) {
+            const Degree shown =
+                swap ? Degree{result.corners[corner].second, result.corners[corner].first} : result.corners[corner];
+            output << ",(" << number(shown.first) << ';' << number(shown.second) << ')';
+          }
+          output << '\n';
+        }
+      }
+    }
+  } else {
+    output << "HNF\n"
+           << first.size() << ',' << second.size() << "\n(" << number(first.front()) << ", " << number(second.front())
+           << "),(" << number(first.back()) << ", " << number(second.back()) << "),(" << number(first_step) << ", "
+           << number(second_step) << ")\n";
+    const std::size_t nx = result.x_grid.size();
+    for (std::size_t cell = 0; cell + 1 < result.source_offsets.size(); ++cell) {
+      const std::size_t iy = cell / nx;
+      const std::size_t ix = cell % nx;
+      const std::size_t i = swap ? iy : ix;
+      const std::size_t j = swap ? ix : iy;
+      const Degree source{result.x_grid[ix], result.y_grid[iy]};
+      const Degree shown = swap ? Degree{source.second, source.first} : source;
+      output << "G," << i << ',' << j << ", (" << number(shown.first) << ", " << number(shown.second) << ")\n";
+      for (std::size_t factor = result.source_offsets[cell]; factor < result.source_offsets[cell + 1]; ++factor) {
+        for (std::size_t piece = result.staircase_offsets[factor]; piece < result.staircase_offsets[factor + 1];
+             ++piece) {
+          output << number(result.slopes[factor]);
+          for (std::size_t corner = result.corner_offsets[piece]; corner < result.corner_offsets[piece + 1]; ++corner) {
+            const Degree shown_corner =
+                swap ? Degree{result.corners[corner].second, result.corners[corner].first} : result.corners[corner];
+            output << ",(" << number(shown_corner.first) << ';' << number(shown_corner.second) << ')';
+          }
+          output << '\n';
+        }
+      }
+    }
+  }
+  if (!output) throw std::runtime_error("failed to write sky file: " + filename);
+}
+
+SkyFile read_sky(const std::string& filename, const std::string& orientation) {
+  validate_orientation(orientation);
+  std::ifstream input(filename);
+  if (!input) throw std::runtime_error("cannot open sky file: " + filename);
+  std::string header;
+  if (!std::getline(input, header)) throw std::invalid_argument("empty sky file");
+  header = trim(std::move(header));
+  if (header == "HNF1") {
+    try {
+      return read_hnf1(input, orientation);
+    } catch (const std::invalid_argument& error) {
+      if (std::string(error.what()).rfind("HNF1 orientation", 0) == 0) throw;
+      throw std::invalid_argument("Malformed HNF1 sky file");
+    }
+  }
+  if (header == "HNF") {
+    try {
+      return read_legacy_hnf(input, orientation);
+    } catch (const std::invalid_argument&) {
+      throw std::invalid_argument("Malformed legacy HNF sky file");
+    }
+  }
+  throw std::invalid_argument("unrecognized sky format");
 }
 
 }  // namespace hnf

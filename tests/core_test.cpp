@@ -2,6 +2,7 @@
 #include "skyscraper_core.hpp"
 
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -37,10 +38,10 @@ int main() {
   const std::vector<std::vector<Degree>> blocks{{{0, 0}}, {{1, 0}, {0, 1}}, {{1, 1}}};
   check(std::abs(hnf::normalized_support_area(blocks, {0, 0}, {2, 2}) - 0.25) < 1e-12, "clipped area");
   check(hnf::normalized_support_area({{{-1, -1}}}, {0, 0}, {2, 3}) == 1, "lower clipping");
-  expect_throw<std::domain_error>(
-      [] { hnf::normalized_support_area({{} , {{0, 0}}}, {0, 0}, {1, 1}); }, "negative area accepted");
-  expect_throw<std::invalid_argument>(
-      [&] { hnf::normalized_support_area(blocks, {0, 0}, {0, 1}); }, "zero-width rectangle accepted");
+  expect_throw<std::domain_error>([] { hnf::normalized_support_area({{}, {{0, 0}}}, {0, 0}, {1, 1}); },
+                                  "negative area accepted");
+  expect_throw<std::invalid_argument>([&] { hnf::normalized_support_area(blocks, {0, 0}, {0, 1}); },
+                                      "zero-width rectangle accepted");
   expect_throw<std::invalid_argument>(
       [] { hnf::normalized_support_area({{{std::numeric_limits<double>::infinity(), 0}}}, {0, 0}, {1, 1}); },
       "infinite degree accepted");
@@ -76,8 +77,7 @@ int main() {
   std::vector<hnf::HN_factors> rank_three_hn;
   hnf::F2Subspaces rank_three_cache;
   hnf::skyscraper_invariant(rank_three, rank_three_hn, rank_three_cache, {{0, 0}, {2, 2}}, 3);
-  check(rank_three_hn.size() == 1 && rank_three_hn[0].size() == 1 &&
-            rank_three_hn[0][0].d1.get_num_rows() == 3,
+  check(rank_three_hn.size() == 1 && rank_three_hn[0].size() == 1 && rank_three_hn[0][0].d1.get_num_rows() == 3,
         "rank-three HN decomposition");
 
   const auto module = interval();
@@ -93,6 +93,56 @@ int main() {
 
   const auto empty_only = hnf::fixed_grid_invariant({tied}, {-1}, {0}, {0, 0}, {2, 2}, 1);
   check(empty_only.source_offsets == std::vector<std::size_t>({0, 0}), "empty grade missing");
-  expect_throw<std::length_error>(
-      [&] { hnf::fixed_grid_invariant({tied}, {0}, {0}, {0, 0}, {2, 2}, 1); }, "induced rank cap ignored");
+  expect_throw<std::length_error>([&] { hnf::fixed_grid_invariant({tied}, {0}, {0}, {0, 0}, {2, 2}, 1); },
+                                  "induced rank cap ignored");
+
+  hnf::GridResult packed;
+  packed.x_grid = {0, 1, 2, 3, 4};
+  packed.y_grid = {0, 1, 2, 3, 4};
+  packed.measure_lower = {0, 0};
+  packed.measure_upper = {4, 4};
+  packed.source_offsets = {0, 1};
+  packed.source_offsets.resize(26, 1);
+  packed.slopes = {0.5};
+  packed.factor_ranks = {1};
+  packed.factor_group_ids = {7};
+  packed.staircase_offsets = {0, 1};
+  packed.corner_offsets = {0, 1};
+  packed.corners = {{4, 4}};
+  const auto landscape = hnf::filtered_landscape(packed, 0.5, 2);
+  check(landscape.size() == 50, "landscape shape");
+  check(landscape[0] == 0 && landscape[6] == 1 && landscape[12] == 2 && landscape[18] == 1 && landscape[24] == 0,
+        "landscape values");
+  check(std::all_of(landscape.begin() + 25, landscape.end(), [](double value) { return value == 0; }),
+        "landscape levels");
+
+  const std::string hnf1_path = "skyscraper-core-test.HNF1";
+  hnf::write_sky(packed, hnf1_path, "HNF1", "xy");
+  const auto hnf1 = hnf::read_sky(hnf1_path, "xy");
+  std::remove(hnf1_path.c_str());
+  check(hnf1.version == "HNF1" && !hnf1.grouping_lost, "HNF1 metadata");
+  check(hnf1.result.x_grid == packed.x_grid && hnf1.result.y_grid == packed.y_grid &&
+            hnf1.result.source_offsets == packed.source_offsets && hnf1.result.slopes == packed.slopes &&
+            hnf1.result.factor_group_ids == packed.factor_group_ids && hnf1.result.corners == packed.corners,
+        "HNF1 roundtrip");
+
+  const std::string legacy_path = "skyscraper-core-test.HNF";
+  hnf::write_sky(packed, legacy_path, "HNF", "yx");
+  const auto legacy = hnf::read_sky(legacy_path, "yx");
+  std::remove(legacy_path.c_str());
+  check(legacy.version == "HNF" && legacy.grouping_lost, "legacy metadata");
+  check(legacy.result.x_grid == packed.x_grid && legacy.result.y_grid == packed.y_grid &&
+            legacy.result.source_offsets == packed.source_offsets && legacy.result.slopes == packed.slopes &&
+            legacy.result.corners == packed.corners,
+        "legacy roundtrip");
+
+  auto empty_piece = packed;
+  empty_piece.corner_offsets = {0, 0};
+  empty_piece.corners.clear();
+  hnf::write_sky(empty_piece, hnf1_path, "HNF1", "xy");
+  check(hnf::read_sky(hnf1_path, "xy").result.corner_offsets == empty_piece.corner_offsets,
+        "empty HNF1 piece roundtrip");
+  std::remove(hnf1_path.c_str());
+  expect_throw<std::invalid_argument>([&] { hnf::write_sky(empty_piece, legacy_path, "HNF", "xy"); },
+                                      "empty legacy piece accepted");
 }

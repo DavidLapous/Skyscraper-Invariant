@@ -13,7 +13,8 @@ using Presentation = graded_linalg::R2GradedSparseMatrix<int>;
 using F2Subspaces = std::vector<std::vector<std::vector<graded_linalg::SparseMatrix<int>>>>;
 
 double normalized_support_area(const std::vector<std::vector<Degree>>& degree_blocks,
-                               const Degree& lower, const Degree& upper);
+                               const Degree& lower,
+                               const Degree& upper);
 F2Subspaces enumerate_f2_subspaces(std::size_t ambient_rank, std::size_t max_rank);
 
 struct GridResult {
@@ -39,8 +40,24 @@ struct GridResult {
   std::vector<Degree> corners;
 };
 
+struct SkyFile {
+  GridResult result;
+  std::string version;
+  bool grouping_lost = false;
+};
+
 GridResult fixed_grid_invariant(const std::vector<Presentation>& indecomposable_summands,
-                                const std::vector<double>& x_grid, const std::vector<double>& y_grid,
-                                const Degree& lower, const Degree& upper, std::size_t max_rank = 7);
+                                const std::vector<double>& x_grid,
+                                const std::vector<double>& y_grid,
+                                const Degree& lower,
+                                const Degree& upper,
+                                std::size_t max_rank = 7);
+
+std::vector<double> filtered_landscape(const GridResult& result, double theta, std::size_t levels);
+void write_sky(const GridResult& result,
+               const std::string& filename,
+               const std::string& version = "HNF1",
+               const std::string& orientation = "xy");
+SkyFile read_sky(const std::string& filename, const std::string& orientation);
 
 }  // namespace hnf

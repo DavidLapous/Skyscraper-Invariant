@@ -20,10 +20,14 @@ Search reconstructs the complete F2 Grassmannian for every current induced/quoti
 
 `fixed_grid_invariant` treats input presentations as indecomposable summands of one module. It emits one CSR record per caller grade, including empty grades. Local HN factors are globally slope-sorted with deterministic ties while retaining group IDs. Packed arrays retain slopes, ranks, groups, staircase pieces, and corners. Metadata records grids, measure bounds, maximum induced rank, rank cap, complete mode, algorithm, field, coordinate order, and backend revision. No dynamic option is exposed.
 
+## Landscape and serialization
+
+`filtered_landscape` evaluates packed staircase data on regular positive grids and returns contiguous level-major, y-major, x-minor values. Levels are nonincreasing. `HNF1` serialization preserves packed factors, groups, empty pieces, bounds, and either coordinate orientation. Legacy `HNF` roundtrips geometry but loses factor grouping and rejects empty pieces.
+
 ## Oracle
 
 Legacy fixed-grid CLI path remains correctness oracle. Dynamic path remains legacy CLI-only and is not exposed by reusable core.
 
 Evidence: `tests/core_test.cpp`.
 
-Release tests cover clipped/negative areas, complete F2 counts through rank three, same-sized truncated-cache replacement, equal-slope maximal tied sum, actual rank-three HN decomposition, empty grades, rank-one direct sums, packed offsets, and induced-rank caps.
+Release tests cover clipped/negative areas, complete F2 counts through rank three, same-sized truncated-cache replacement, equal-slope maximal tied sum, actual rank-three HN decomposition, empty grades, rank-one direct sums, packed offsets, induced-rank caps, filtered landscapes, and both sky formats.
