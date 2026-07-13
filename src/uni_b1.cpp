@@ -2,10 +2,26 @@
 
 namespace hnf {
 
+namespace {
+void require_sorted_degrees(const R2Mat& matrix) {
+    if (!std::is_sorted(matrix.col_degrees.begin(), matrix.col_degrees.end(), Degree_traits<r2degree>::lex_lambda())) {
+        throw std::invalid_argument("column degrees must be lexicographically sorted");
+    }
+}
+
+void require_degree_in_rectangle(const r2degree& degree, const pair<r2degree>& bounds) {
+    if (!Degree_traits<r2degree>::smaller_equal(bounds.first, degree) ||
+        !Degree_traits<r2degree>::smaller_equal(degree, bounds.second)) {
+        throw std::invalid_argument("degree lies outside support rectangle");
+    }
+}
+}  // namespace
+
 Uni_B1::Uni_B1(R2Mat&& d1_, bool is_minimal)
     : R2Resolution<int>(std::move(d1_)) {
     if(is_minimal && d1.get_num_rows() == 1){
-        assert(std::is_sorted(d1.col_degrees.begin(), d1.col_degrees.end(), Degree_traits<r2degree>::lex_lambda()));
+        require_sorted_degrees(d1);
+        if (d1.col_degrees.empty()) throw std::invalid_argument("minimal rank-one presentation has no relations");
         d2 = R2Mat(d1.get_num_cols()-1, d1.get_num_cols());
         d2.data = vec< vec<int> >(d1.get_num_cols()-1);
         d2.row_degrees = d1.col_degrees;
@@ -27,7 +43,8 @@ Uni_B1::Uni_B1(R2Mat&& d1_, bool is_minimal)
 Uni_B1::Uni_B1(const R2Mat& d1_, bool is_minimal)
     : R2Resolution<int>(d1_) {
     if(is_minimal && d1.get_num_rows() == 1){
-        assert(std::is_sorted(d1.col_degrees.begin(), d1.col_degrees.end(), Degree_traits<r2degree>::lex_lambda()));
+        require_sorted_degrees(d1);
+        if (d1.col_degrees.empty()) throw std::invalid_argument("minimal rank-one presentation has no relations");
         d2 = R2Mat(d1.get_num_cols()-1, d1.get_num_cols());
         d2.data = vec< vec<int> >(d1.get_num_cols()-1);
         d2.row_degrees = d1.col_degrees;
@@ -73,42 +90,25 @@ double Uni_B1::area(const r2degree& bound) const {
 }
 
 double Uni_B1::area(const pair<r2degree>& bounds) const {
-    r2degree range = bounds.second-bounds.first;
-    double range_area = range.first * range.second;
-    double area = 0;
-    area += d1.get_num_rows()*d1.row_degrees[0].first * d1.row_degrees[0].second;
-    for(const auto& degree : d1.col_degrees){
-        area -= degree.first * degree.second;
-    }
-    for(const auto& degree : d2.col_degrees){
-        area += degree.first * degree.second;
-    }
-    double normalised_area = area/range_area;
-    return normalised_area;
+    return normalized_support_area({d1.row_degrees, d1.col_degrees, d2.col_degrees}, bounds.first, bounds.second);
 }
 
 
 double Uni_B1::area_unbounded(const pair<r2degree>& bounds) const {
     auto [min, max] = d1.bounding_box();
     max = bounds.second;
-    assert(max.first >= min.first);
-    assert(max.second >= min.second);
-    assert(min == d1.row_degrees[0]);
+    if (d1.row_degrees.empty() || max.first < min.first || max.second < min.second || min != d1.row_degrees[0]) {
+        throw std::invalid_argument("malformed resolution or bounds");
+    }
     r2degree range = bounds.second-bounds.first;
     double range_area = range.first * range.second;
     double base_area = d1.get_num_rows()*(max.first - min.first)*(max.second - min.second);
     for(const auto& degree : d1.col_degrees){
-        assert(degree.first <= max.first);
-        assert(degree.second <= max.second);
-        assert(degree.first >= min.first);
-        assert(degree.second >= min.second);
+        require_degree_in_rectangle(degree, {min, max});
         base_area -= (max.first - degree.first) * (max.second - degree.second);
     }
     for(const auto& degree : d2.col_degrees){
-        assert(degree.first <= max.first);
-        assert(degree.second <= max.second);
-        assert(degree.first >= min.first);
-        assert(degree.second >= min.second);
+        require_degree_in_rectangle(degree, {min, max});
         base_area += (max.first - degree.first) * (max.second - degree.second);
     }
     double normalised_area = base_area/range_area;
@@ -141,7 +141,8 @@ void Uni_B1::compute_area_polynomial(const pair<r2degree>& bounds) {
 
 void Uni_B1::compute_area_polynomial_unbounded(const pair<r2degree>& bounds) {
     int num_rows = d1.get_num_rows();
-    assert(std::is_sorted(d1.col_degrees.begin(), d1.col_degrees.end(), Degree_traits<r2degree>::lex_lambda()));
+    require_sorted_degrees(d1);
+    if (d1.row_degrees.empty()) throw std::invalid_argument("resolution has no generator degrees");
     bool test = true;
 
     r2degree range = bounds.second-bounds.first;
@@ -156,42 +157,30 @@ void Uni_B1::compute_area_polynomial_unbounded(const pair<r2degree>& bounds) {
     area_polynomial[2] -= num_rows * gen_vector.first;
 
     for(const auto& degree : d1.col_degrees){
-        assert( Degree_traits<r2degree>::smaller_equal(degree, bounds.second));
-        assert( Degree_traits<r2degree>::smaller_equal(bounds.first, degree) );
+        require_degree_in_rectangle(degree, bounds);
         r2degree rel_vector = bounds.second - degree;
         area_polynomial[0] -= rel_vector.first* rel_vector.second;
     }
 
     for(const auto& degree :  d1.col_degrees){
         if(degree.first == gen_degree.first){
-            assert(bounds.second.second - degree.second >= 0);
+            require_degree_in_rectangle(degree, bounds);
             area_polynomial[1] += (bounds.second.second - degree.second);
             if( area_polynomial[1] > 0){
-                std::cout << "Area polynomial[1] is positive: " << area_polynomial[1] << std::endl;
-                this->d1.print_graded();
-                std::cout << "Bounds: " << bounds.first.first << " " << bounds.first.second << " to "
-                    << bounds.second.first << " " << bounds.second.second << std::endl;
-                std::cout << "Range area: " << range_area << std::endl;
-                assert(false);
+                throw std::domain_error("invalid positive x coefficient in area polynomial");
             }
         }
         if(degree.second == gen_degree.second){
-            assert(bounds.second.first - degree.first >= 0);
+            require_degree_in_rectangle(degree, bounds);
             area_polynomial[2] += (bounds.second.first - degree.first);
             if( test && area_polynomial[2] > 0){
-                std::cout << "Area polynomial[2] is positive: " << area_polynomial[1] << std::endl;
-                this->d1.print_graded();
-                std::cout << "Bounds: " << bounds.first.first << " " << bounds.first.second << " to "
-                    << bounds.second.first << " " << bounds.second.second << std::endl;
-                std::cout << "Range area: " << range_area << std::endl;
-                assert(false);
+                throw std::domain_error("invalid positive y coefficient in area polynomial");
             }
         }
     }
 
     for(const auto& degree : d2.col_degrees){
-        assert( Degree_traits<r2degree>::smaller_equal(degree, bounds.second));
-        assert( Degree_traits<r2degree>::smaller_equal(bounds.first, degree) );
+        require_degree_in_rectangle(degree, bounds);
         r2degree rel_vector = bounds.second - degree;
         area_polynomial[0] += rel_vector.first* rel_vector.second;
     }
@@ -218,9 +207,7 @@ double Uni_B1::evaluate_slope_polynomial(r2degree d, const pair<r2degree>& bound
 
 double Uni_B1::slope() const {
     double area = this->area();
-    if(area == 0){
-        std::cerr << "Area is zero, slope will be infinite. Consider passing a bound." << std::endl;
-    }
+    if(!std::isfinite(area) || area <= 0) throw std::domain_error("slope requires positive finite support area");
     double slope_value = (static_cast<double>(d1.get_num_rows())/area);
     return slope_value;
 }
@@ -228,9 +215,7 @@ double Uni_B1::slope() const {
 
 double Uni_B1::slope(const r2degree& bound) const {
     double area = this->area(bound);
-    if(area == 0){
-        std::cerr << "Area is zero, slope will be infinite. The bound you passed is insufficient." << std::endl;
-    }
+    if(!std::isfinite(area) || area <= 0) throw std::domain_error("slope requires positive finite support area");
     double slope_value = (static_cast<double>(d1.get_num_rows())/area);
     return slope_value;
 }
@@ -238,8 +223,8 @@ double Uni_B1::slope(const r2degree& bound) const {
 
 double Uni_B1::slope(const pair<r2degree>& bounds) const {
     double area = this->area(bounds);
-    if(area == 0){
-        std::cerr << "Area is zero, slope will be infinite. The bound you passed is insufficient." << std::endl;
+    if(!std::isfinite(area) || area <= 0){
+        throw std::domain_error("slope requires positive finite support area");
     }
     double slope_value = (static_cast<double>(d1.get_num_rows())/area);
     return slope_value;

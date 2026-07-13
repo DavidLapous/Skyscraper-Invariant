@@ -19,7 +19,7 @@ void hnf_at_origin(std::filesystem::path input_path, r2degree upper_bound, bool 
     }
     vec<vec<vec<SparseMatrix<int>>>> subspaces = sparse_seperated_grassmannians<int>(dim);
     vec<HN_factors> result;
-    skyscraper_invariant(X, result, subspaces, bounds, filter);
+    skyscraper_invariant(X, result, subspaces, bounds);
     assert(result.size() == 1);
     for(auto& factor : result[0]){
         std::cout << "Slope: " << factor.slope_value << " Module: \n";

@@ -24,20 +24,21 @@ Uni_B1 find_scss_bruteforce(const R2Mat& X,
         vec<vec<vec<SparseMatrix<int>>>>& subspaces,
         R2Mat& max_subspace,
         const pair<r2degree>& bounds,
-        const bool filter = false);
+        std::size_t max_rank = 7);
 
 void skyscraper_invariant(const R2Mat& input,
     vec<HN_factors>& result,
     vec<vec<vec<SparseMatrix<int>>>>& subspaces,
-    const pair<r2degree>& bounds, const bool filter = false);
+    const pair<r2degree>& bounds,
+    std::size_t max_rank = 7);
 
 template<typename Container>
 vec<HN_factors> skyscraper_invariant_sum(Container& summands,
         vec<vec<vec<SparseMatrix<int>>>>& subspaces,
-        const pair<r2degree>& bounds, const bool filter = false) {
+        const pair<r2degree>& bounds) {
     vec<HN_factors> result;
     for(R2Mat& X : summands){
-        skyscraper_invariant(X, result, subspaces, bounds, filter);
+        skyscraper_invariant(X, result, subspaces, bounds);
     }
     return result;
 }
@@ -46,7 +47,7 @@ template<typename Container>
 void skyscraper_invariant_sum_append(Container& summands, 
         vec<HN_factors> & result,
         vec<vec<vec<SparseMatrix<int>>>>& subspaces,
-        const pair<r2degree>& bounds, const bool filter = false) {
+        const pair<r2degree>& bounds) {
     for(R2Mat& X : summands){
         if(X.get_num_rows() == 0){
             continue;
@@ -62,7 +63,7 @@ void skyscraper_invariant_sum_append(Container& summands,
             vec<Uni_B1> single_factor = vec<Uni_B1>{res};
             result.push_back(single_factor);
         } else {
-            skyscraper_invariant(X, result, subspaces, bounds, filter);
+            skyscraper_invariant(X, result, subspaces, bounds);
         }
     }
 }

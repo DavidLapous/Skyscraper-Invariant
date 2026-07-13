@@ -1,0 +1,87 @@
+#include "hnf_at.hpp"
+#include "skyscraper_core.hpp"
+
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+#include <string>
+
+using hnf::Degree;
+
+namespace {
+void check(bool value, const char* message) {
+  if (!value) throw std::runtime_error(message);
+}
+
+template <class Exception, class Function>
+void expect_throw(Function function, const char* message) {
+  try {
+    function();
+  } catch (const Exception&) {
+    return;
+  }
+  throw std::runtime_error(message);
+}
+
+hnf::Presentation interval(std::size_t rank = 1) {
+  hnf::Presentation module(static_cast<int>(rank), static_cast<int>(rank));
+  module.data.resize(rank);
+  module.row_degrees.assign(rank, {0, 0});
+  module.col_degrees.assign(rank, {1, 1});
+  for (std::size_t i = 0; i < rank; ++i) module.data[i] = {static_cast<int>(i)};
+  return module;
+}
+}  // namespace
+
+int main() {
+  const std::vector<std::vector<Degree>> blocks{{{0, 0}}, {{1, 0}, {0, 1}}, {{1, 1}}};
+  check(std::abs(hnf::normalized_support_area(blocks, {0, 0}, {2, 2}) - 0.25) < 1e-12, "clipped area");
+  check(hnf::normalized_support_area({{{-1, -1}}}, {0, 0}, {2, 3}) == 1, "lower clipping");
+  expect_throw<std::domain_error>(
+      [] { hnf::normalized_support_area({{} , {{0, 0}}}, {0, 0}, {1, 1}); }, "negative area accepted");
+  expect_throw<std::invalid_argument>(
+      [&] { hnf::normalized_support_area(blocks, {0, 0}, {0, 1}); }, "zero-width rectangle accepted");
+  expect_throw<std::invalid_argument>(
+      [] { hnf::normalized_support_area({{{std::numeric_limits<double>::infinity(), 0}}}, {0, 0}, {1, 1}); },
+      "infinite degree accepted");
+
+  const std::size_t expected[] = {2, 5, 16};
+  for (std::size_t rank = 1; rank <= 3; ++rank) {
+    const auto spaces = hnf::enumerate_f2_subspaces(rank, 3);
+    std::size_t count = 0;
+    for (const auto& dimension : spaces.back()) count += dimension.size();
+    check(count == expected[rank - 1], "incomplete Grassmannian");
+    check(!spaces.back().back().empty(), "ambient subspace missing");
+  }
+
+  auto tied = interval(2);
+  hnf::Presentation selected;
+  hnf::F2Subspaces truncated(2);
+  const auto maximal = hnf::find_scss_bruteforce(tied, truncated, selected, {{0, 0}, {2, 2}}, 2);
+  check(maximal.d1.get_num_rows() == 2, "equal-slope maximal tied sum not selected");
+  check(truncated.back().size() == 3, "same-sized truncated cache trusted");
+
+  auto rank_three = interval(3);
+  std::vector<hnf::HN_factors> rank_three_hn;
+  hnf::F2Subspaces rank_three_cache;
+  hnf::skyscraper_invariant(rank_three, rank_three_hn, rank_three_cache, {{0, 0}, {2, 2}}, 3);
+  check(rank_three_hn.size() == 1 && rank_three_hn[0].size() == 1 &&
+            rank_three_hn[0][0].d1.get_num_rows() == 3,
+        "rank-three HN decomposition");
+
+  const auto module = interval();
+  const auto result = hnf::fixed_grid_invariant({module, module}, {-1, 0}, {0}, {0, 0}, {2, 2}, 1);
+  check(result.algorithm == "fixed-exhaustive" && result.complete_subspace_mode, "algorithm metadata");
+  check(result.source_offsets == std::vector<std::size_t>({0, 0, 2}), "one record per grade/direct sum");
+  check(result.slopes.size() == 2 && result.factor_ranks == std::vector<std::size_t>({1, 1}), "rank-one factors");
+  check(result.factor_group_ids == std::vector<std::size_t>({0, 1}), "factor grouping");
+  check(result.staircase_offsets == std::vector<std::size_t>({0, 1, 2}), "staircase offsets");
+  check(result.corner_offsets == std::vector<std::size_t>({0, 1, 2}), "corner offsets");
+  check(result.corners == std::vector<Degree>({{1, 1}, {1, 1}}), "corners");
+  check(result.max_induced_rank == 1 && result.rank_cap == 1, "rank metadata");
+
+  const auto empty_only = hnf::fixed_grid_invariant({tied}, {-1}, {0}, {0, 0}, {2, 2}, 1);
+  check(empty_only.source_offsets == std::vector<std::size_t>({0, 0}), "empty grade missing");
+  expect_throw<std::length_error>(
+      [&] { hnf::fixed_grid_invariant({tied}, {0}, {0}, {0, 0}, {2, 2}, 1); }, "induced rank cap ignored");
+}

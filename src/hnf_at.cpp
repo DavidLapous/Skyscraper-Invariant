@@ -37,7 +37,7 @@ vec<Uni_B1>  k_merge(vec<vec<Uni_B1>>& factors_from_indecomp){
     for(auto& factors : factors_from_indecomp){
         for(auto& factor : factors){
             if(factor.slope_value == 0){
-                std::cout << "  Warning, found a module with slope 0 in the decomposition." << std::endl;
+                throw std::domain_error("HN factor has zero slope");
             }
         }
     }
@@ -112,8 +112,9 @@ vec<Uni_B1> get_slopes_at_dim(const R2Mat& X,
         R2Mat subspace = R2Mat(ungraded_subspace);
         subspace.row_degrees = X.row_degrees;
         subspace.col_degrees = vec<r2degree>(num_gens, X.row_degrees[0]);
-        assert(subspace.get_num_rows() == X.get_num_rows());
-        assert(subspace.get_num_cols() == num_gens);
+        if (subspace.get_num_rows() != X.get_num_rows() || subspace.get_num_cols() != num_gens) {
+            throw std::logic_error("malformed enumerated F2 subspace");
+        }
         R2Mat submodule_pres = X.submodule_generated_by(subspace);
         submodule_pres.minimize();
         submodules.emplace_back(Uni_B1(submodule_pres));
@@ -139,13 +140,17 @@ void find_scss_of_dim(const R2Mat& X,
         R2Mat subspace = R2Mat(ungraded_subspace);
         subspace.row_degrees = X.row_degrees;
         subspace.col_degrees = vec<r2degree>(num_gens, X.row_degrees[0]);
-        assert(subspace.get_num_rows() == X.get_num_rows());
-        assert(subspace.get_num_cols() == num_gens);
+        if (subspace.get_num_rows() != X.get_num_rows() || subspace.get_num_cols() != num_gens) {
+            throw std::logic_error("malformed enumerated F2 subspace");
+        }
         R2Mat submodule_pres = X.submodule_generated_by(subspace);
         submodule_pres.minimize();
         Uni_B1 res(submodule_pres);
         res.slope_value = res.slope(bounds);
-        if(res.slope_value > scss.slope_value){
+        const double tolerance = 1e-12 * std::max({1.0, std::abs(res.slope_value), std::abs(scss.slope_value)});
+        if(res.slope_value > scss.slope_value + tolerance ||
+           (std::abs(res.slope_value - scss.slope_value) <= tolerance &&
+            res.d1.get_num_rows() > scss.d1.get_num_rows())){
             scss = res;
             max_subspace = subspace;
         }
@@ -156,51 +161,20 @@ Uni_B1 find_scss_bruteforce(const R2Mat& X,
         vec<vec<vec<SparseMatrix<int>>>>& subspaces,
         R2Mat& max_subspace,
         const pair<r2degree>& bounds,
-        const bool filter) {
+        std::size_t max_rank) {
     int k = X.get_num_rows();
+    if (static_cast<std::size_t>(k) > max_rank) {
+        throw std::length_error("ambient rank exceeds configured max_rank");
+    }
     Uni_B1 scss = Uni_B1(X);
-    scss.slope_value = 0.0;
+    scss.slope_value = scss.slope(bounds);
     if(k == 1){
         // Nothing to do?
     } else {
-        assert(k < 8);
-        if(subspaces.size() < k){
-            std::cerr << "Have not loaded enough subspaces" << std::endl;
-            std::exit(1);
-        }
-        vec<bool> filtered_out(k+1, false);
-        if(filter){
-            vec<Uni_B1> dim_1_submodules = get_slopes_at_dim(X, subspaces[k-1][1], scss, max_subspace, bounds);
-            filtered_out[1] = true;
-            for(size_t j = 2; j < k+1; j++){
-                size_t high_slope_count = 0;
-                for(const Uni_B1& submodule : dim_1_submodules){
-                    if(submodule.slope_value > scss.slope_value / static_cast<double>(j)){
-                        high_slope_count++;
-                    } 
-                }
-                if(high_slope_count < std::pow(2, j) - 1){
-                    filtered_out[j] = true;
-                }
-            }
-        }
+        subspaces = enumerate_f2_subspaces(k, max_rank);
         for(size_t i = 1; i < subspaces[k-1].size(); i++){
-            if(filter){
-                if(filtered_out[i]){
-                    continue;
-                }
-            }
             auto& grassmanian = subspaces[k-1][i];
             find_scss_of_dim(X, grassmanian, scss, max_subspace, bounds);
-        }
-        if (filter){
-            std::cout << " Filtered out all subspaces of dimensions: ";
-            for(size_t i = 2; i < filtered_out.size(); i++){
-                if(filtered_out[i]){
-                    std::cout << i << " ";
-                }
-            }
-            std::cout << std::endl;
         }
     }
     return scss;
@@ -210,40 +184,99 @@ void skyscraper_invariant(const R2Mat& input,
     vec<HN_factors>& result,
     vec<vec<vec<SparseMatrix<int>>>>& subspaces,
     const pair<r2degree>& bounds,
-    const bool filter) {
+    std::size_t max_rank) {
+    if (static_cast<std::size_t>(input.get_num_rows()) > max_rank) {
+        throw std::length_error("ambient rank exceeds configured max_rank");
+    }
     
     R2Mat X = input;
 
     if(X.get_num_rows() ==1 ){
         Uni_B1 res(X);
         res.slope_value = res.slope(bounds);
-        if(res.d1.get_num_cols() == 1){
-            std::cout << "  Warning, found an unbounded module after computing the resolution." << std::endl;
-        }
         vec<Uni_B1> single_factor = vec<Uni_B1>{res};
         result.push_back(single_factor);
         return;
     }
-    if(X.get_num_rows() > 1){
-        
-       // X.to_stream_r2(std::cout);
-    }
-    if(X.get_num_rows() >= 7){
-        std::cout << "  Warning: Computing HNF for a module of dimension "
-            << X.get_num_rows() << std::endl;
-    }
-
     result.emplace_back( HN_factors() );
     result.reserve(X.get_num_rows());
     while(X.get_num_rows() > 0){
         R2Mat subspace;
-        result.back().emplace_back(find_scss_bruteforce(X, subspaces, subspace, bounds, filter));
+        result.back().emplace_back(find_scss_bruteforce(X, subspaces, subspace, bounds, max_rank));
         if(result.back().back().d1.get_num_rows() == X.get_num_rows()){
             break;
         } else {
             X.quotient_by(subspace);
         }
     }
+}
+
+GridResult fixed_grid_invariant(const std::vector<Presentation>& sources,
+                                const std::vector<double>& x_grid, const std::vector<double>& y_grid,
+                                const Degree& lower, const Degree& upper, std::size_t max_rank) {
+    if (x_grid.empty() || y_grid.empty() ||
+        !std::is_sorted(x_grid.begin(), x_grid.end()) || !std::is_sorted(y_grid.begin(), y_grid.end())) {
+        throw std::invalid_argument("caller grids must be nonempty and sorted");
+    }
+    normalized_support_area({{}}, lower, upper);  // validate rectangle
+    GridResult output;
+    output.x_grid = x_grid;
+    output.y_grid = y_grid;
+    output.measure_lower = lower;
+    output.measure_upper = upper;
+    output.rank_cap = max_rank;
+    output.source_offsets.push_back(0);
+    output.staircase_offsets.push_back(0);
+    output.corner_offsets.push_back(0);
+    F2Subspaces subspaces;
+    for (double y : y_grid) {
+        if (!std::isfinite(y)) throw std::invalid_argument("grid coordinates must be finite");
+        for (double x : x_grid) {
+            if (!std::isfinite(x)) throw std::invalid_argument("grid coordinates must be finite");
+            struct PackedFactor { Uni_B1 factor; std::size_t group; std::size_t order; };
+            std::vector<PackedFactor> factors;
+            std::size_t group = 0;
+            std::size_t order = 0;
+            for (const auto& source : sources) {
+                auto induced = source.submodule_generated_at({x, y});
+                output.max_induced_rank = std::max(output.max_induced_rank,
+                                                   static_cast<std::size_t>(induced.get_num_rows()));
+                if (static_cast<std::size_t>(induced.get_num_rows()) > max_rank) {
+                    throw std::length_error("induced rank exceeds configured max_rank");
+                }
+                if (induced.get_num_rows() > 0) {
+                    vec<HN_factors> groups;
+                    skyscraper_invariant(induced, groups, subspaces, {lower, upper}, max_rank);
+                    for (const auto& local_group : groups) {
+                        for (const auto& factor : local_group) {
+                            factors.push_back({factor, group, order++});
+                        }
+                        ++group;
+                    }
+                }
+            }
+            std::stable_sort(factors.begin(), factors.end(), [](const auto& a, const auto& b) {
+                if (a.factor.slope_value != b.factor.slope_value) return a.factor.slope_value > b.factor.slope_value;
+                if (a.group != b.group) return a.group < b.group;
+                return a.order < b.order;
+            });
+            for (auto& item : factors) {
+                output.slopes.push_back(item.factor.slope_value);
+                output.factor_ranks.push_back(item.factor.d1.get_num_rows());
+                output.factor_group_ids.push_back(item.group);
+                auto pieces = item.factor.d1.get_num_rows() == 1
+                                  ? HN_factors{item.factor}
+                                  : split_into_intervals(item.factor);
+                for (const auto& piece : pieces) {
+                    output.corners.insert(output.corners.end(), piece.d1.col_degrees.begin(), piece.d1.col_degrees.end());
+                    output.corner_offsets.push_back(output.corners.size());
+                }
+                output.staircase_offsets.push_back(output.corner_offsets.size() - 1);
+            }
+            output.source_offsets.push_back(output.slopes.size());
+        }
+    }
+    return output;
 }
 
 

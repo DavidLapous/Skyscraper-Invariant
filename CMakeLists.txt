@@ -4,6 +4,26 @@ project(skyscraper VERSION 1.0 LANGUAGES CXX)
 # Set C++ standard
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+set(AIDA_DIR "${CMAKE_SOURCE_DIR}/../AIDA" CACHE PATH "Path to AIDA directory")
+set(PERSISTENCE_ALGEBRA_DIR "${CMAKE_SOURCE_DIR}/../Persistence-Algebra" CACHE PATH "Path to Persistence-Algebra directory")
+option(SKYSCRAPER_BUILD_CLI "Build legacy CGAL/AIDA command-line tools" ON)
+option(SKYSCRAPER_BUILD_TESTS "Build reusable core tests" OFF)
+
+add_library(skyscraper_core src/skyscraper_core.cpp src/uni_b1.cpp src/hnf_at.cpp)
+target_include_directories(skyscraper_core PUBLIC include ${PERSISTENCE_ALGEBRA_DIR}/include)
+
+if(SKYSCRAPER_BUILD_TESTS)
+    enable_testing()
+    add_executable(skyscraper_core_test tests/core_test.cpp)
+    target_link_libraries(skyscraper_core_test PRIVATE skyscraper_core)
+    add_test(NAME skyscraper_core_test COMMAND skyscraper_core_test)
+endif()
+
+if(NOT SKYSCRAPER_BUILD_CLI)
+    return()
+endif()
+
 # Need AIDA installed as a library
 find_library(AIDA_LIBRARY NAMES aida
     PATHS ${AIDA_DIR}/build /usr/local/lib
@@ -43,10 +63,6 @@ set(CMAKE_CXX_FLAGS_DEBUG "-g -O0")
 # Add _debug suffix to executables in Debug mode
 set(CMAKE_DEBUG_POSTFIX "_debug")
 
-# Change these paths to wherevery AIDA and Persistence-Algebra are.
-set(AIDA_DIR "${CMAKE_SOURCE_DIR}/../AIDA" CACHE PATH "Path to AIDA directory")
-set(PERSISTENCE_ALGEBRA_DIR "${CMAKE_SOURCE_DIR}/../Persistence-Algebra/" CACHE PATH "Path to Persistence-Algebra directory")
-
 # Verify that external dependencies exist
 if(NOT EXISTS "${AIDA_DIR}/include/aida_interface.hpp")
     message(WARNING "AIDA not found at ${AIDA_DIR}. Set AIDA_DIR to correct path.")
@@ -73,14 +89,12 @@ if(NOT BUILD_EXP)
     # Main HNF executable
     add_executable(hnf_main
         src/hnf.cpp
-        src/uni_b1.cpp 
-        src/hnf_at.cpp
         hnf_main.cpp
     )
 
     target_link_libraries(hnf_main ${AIDA_LIBRARY} ${Boost_TIMER_LIBRARY}
         ${Boost_CHRONO_LIBRARY}
-        ${Boost_SYSTEM_LIBRARY} CGAL::CGAL)
+        ${Boost_SYSTEM_LIBRARY} CGAL::CGAL skyscraper_core)
     set_target_properties(hnf_main PROPERTIES DEBUG_POSTFIX "${CMAKE_DEBUG_POSTFIX}")
 
     # Makes filtered landscapes from .sky files
@@ -101,11 +115,9 @@ if(NOT BUILD_EXP)
     # Make the arrangement test
     add_executable(arrangement_test
         src/subdivision.cpp
-        src/hnf_at.cpp
-        src/uni_b1.cpp 
         arrangement_test.cpp
     )
-    target_link_libraries(arrangement_test ${AIDA_LIBRARY} ${Boost_LIBRARIES} CGAL::CGAL)
+    target_link_libraries(arrangement_test ${AIDA_LIBRARY} ${Boost_LIBRARIES} CGAL::CGAL skyscraper_core)
     set_target_properties(arrangement_test PROPERTIES DEBUG_POSTFIX "${CMAKE_DEBUG_POSTFIX}")
 endif()
 
@@ -119,13 +131,11 @@ target_link_libraries(large_induced_indecomposables ${AIDA_LIBRARY} ${Boost_TIME
 set_target_properties(large_induced_indecomposables PROPERTIES DEBUG_POSTFIX "${CMAKE_DEBUG_POSTFIX}")
 
 add_executable(hnf_at_origin
-    src/hnf_at.cpp
-    src/uni_b1.cpp 
     hnf_at_origin.cpp
 )
 target_link_libraries(hnf_at_origin  ${Boost_TIMER_LIBRARY}
     ${Boost_CHRONO_LIBRARY}
-    ${Boost_SYSTEM_LIBRARY} )
+    ${Boost_SYSTEM_LIBRARY} skyscraper_core)
 set_target_properties(hnf_at_origin PROPERTIES DEBUG_POSTFIX "${CMAKE_DEBUG_POSTFIX}")
 
 add_executable(random_uni_B1
@@ -141,4 +151,3 @@ else()
         RUNTIME DESTINATION bin
     )
 endif()
-
