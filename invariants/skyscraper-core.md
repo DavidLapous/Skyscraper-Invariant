@@ -1,6 +1,6 @@
 ---
 id: skyscraper-core
-scope: include/skyscraper_core.hpp src/skyscraper_core.cpp src/uni_b1.cpp src/hnf_at.cpp tests/core_test.cpp
+scope: CMakeLists.txt hnf_at_origin.cpp include/hnf_at.hpp include/skyscraper_core.hpp include/uni_b1.hpp src/skyscraper_core.cpp src/uni_b1.cpp src/hnf_at.cpp tests/core_test.cpp
 status: active
 fuzz_commands:
   - cmake -S . -B build-core -DSKYSCRAPER_BUILD_CLI=OFF -DSKYSCRAPER_BUILD_TESTS=ON -DPERSISTENCE_ALGEBRA_DIR=../Persistence-Algebra && cmake --build build-core && ctest --test-dir build-core --output-on-failure

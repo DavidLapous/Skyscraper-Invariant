@@ -5,13 +5,14 @@ project(skyscraper VERSION 1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-set(AIDA_DIR "${CMAKE_SOURCE_DIR}/../AIDA" CACHE PATH "Path to AIDA directory")
-set(PERSISTENCE_ALGEBRA_DIR "${CMAKE_SOURCE_DIR}/../Persistence-Algebra" CACHE PATH "Path to Persistence-Algebra directory")
+set(AIDA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../AIDA" CACHE PATH "Path to AIDA directory")
+set(PERSISTENCE_ALGEBRA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../Persistence-Algebra" CACHE PATH "Path to Persistence-Algebra directory")
 option(SKYSCRAPER_BUILD_CLI "Build legacy CGAL/AIDA command-line tools" ON)
 option(SKYSCRAPER_BUILD_TESTS "Build reusable core tests" OFF)
 
 add_library(skyscraper_core src/skyscraper_core.cpp src/uni_b1.cpp src/hnf_at.cpp)
 target_include_directories(skyscraper_core PUBLIC include ${PERSISTENCE_ALGEBRA_DIR}/include)
+set_target_properties(skyscraper_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if(SKYSCRAPER_BUILD_TESTS)
     enable_testing()

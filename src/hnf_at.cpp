@@ -171,7 +171,11 @@ Uni_B1 find_scss_bruteforce(const R2Mat& X,
     if(k == 1){
         // Nothing to do?
     } else {
-        subspaces = enumerate_f2_subspaces(k, max_rank);
+        const bool incomplete_cache = subspaces.size() < static_cast<std::size_t>(k) ||
+                                      subspaces[k - 1].size() != static_cast<std::size_t>(k + 1) ||
+                                      std::any_of(subspaces[k - 1].begin(), subspaces[k - 1].end(),
+                                                  [](const auto& dimension) { return dimension.empty(); });
+        if (incomplete_cache) subspaces = enumerate_f2_subspaces(k, max_rank);
         for(size_t i = 1; i < subspaces[k-1].size(); i++){
             auto& grassmanian = subspaces[k-1][i];
             find_scss_of_dim(X, grassmanian, scss, max_subspace, bounds);

@@ -5,7 +5,7 @@
 using namespace graded_linalg;
 using namespace hnf;
 
-void hnf_at_origin(std::filesystem::path input_path, r2degree upper_bound, bool filter) {
+void hnf_at_origin(std::filesystem::path input_path, r2degree upper_bound) {
     
     R2GradedSparseMatrix<int> X = R2GradedSparseMatrix<int>(input_path.string());
     int dim = X.get_num_rows();
@@ -32,9 +32,8 @@ int main(int argc, char** argv) {
     
     std::string filepath;
     r2degree upper_bound = {0,0};
-    bool filter = false;
-    if (argc < 2 || argc > 4) {
-        std::cerr << "Usage: " << argv[0] << " <file_path> <upper_bound> <filter>" << std::endl;
+    if (argc < 2 || argc > 3) {
+        std::cerr << "Usage: " << argv[0] << " <file_path> <upper_bound>" << std::endl;
         return 1;
     } else {
         filepath = argv[1];
@@ -45,14 +44,10 @@ int main(int argc, char** argv) {
             bound_stream >> ignore >> x >> ignore >> y >> ignore;
             upper_bound = {x, y};
         }
-        if (argc == 4) {
-            std::istringstream filter_stream(argv[3]);
-            filter_stream >> std::boolalpha >> filter;
-        }
     }
 
     std::filesystem::path input_path(filepath);
     
-    hnf_at_origin(input_path, upper_bound, filter);
+    hnf_at_origin(input_path, upper_bound);
     return 0;
 } // main
