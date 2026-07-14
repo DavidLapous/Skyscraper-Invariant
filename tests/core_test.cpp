@@ -248,6 +248,19 @@ int main() {
         "sparse HNF1 writer-reader policy mismatch");
   std::remove(hnf1_path.c_str());
 
+  hnf::GridResult oversized_grid;
+  oversized_grid.x_grid.resize(2900);
+  oversized_grid.y_grid.resize(2900);
+  std::iota(oversized_grid.x_grid.begin(), oversized_grid.x_grid.end(), 0.0);
+  std::iota(oversized_grid.y_grid.begin(), oversized_grid.y_grid.end(), 0.0);
+  oversized_grid.measure_lower = {0, 0};
+  oversized_grid.measure_upper = {2899, 2899};
+  oversized_grid.source_offsets.resize(2900 * 2900 + 1);
+  oversized_grid.staircase_offsets = {0};
+  oversized_grid.corner_offsets = {0};
+  expect_throw<std::length_error>([&] { hnf::write_sky(oversized_grid, hnf1_path, "HNF1", "xy"); },
+                                  "oversized HNF1 writer accepted grid");
+
   {
     std::ofstream file(hnf1_path);
     file << "HNF1\norientation,xy\nbounds,0,0,1,1\nx";

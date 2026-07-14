@@ -16,7 +16,9 @@
 #include <stdexcept>
 #include <tuple>
 #ifndef _WIN32
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace hnf {
@@ -149,8 +151,9 @@ class AtomicOutput {
                             : std::filesystem::path(".");
     struct stat parent_status{};
     if (::stat(parent.c_str(), &parent_status) != 0 || !S_ISDIR(parent_status.st_mode) ||
+        (parent_status.st_uid != ::geteuid() && parent_status.st_uid != 0) ||
         ((parent_status.st_mode & (S_IWGRP | S_IWOTH)) != 0 && (parent_status.st_mode & S_ISVTX) == 0)) {
-      throw std::runtime_error("sky output parent directory must not be shared and non-sticky");
+      throw std::runtime_error("sky output parent directory is not trusted");
     }
 #endif
     static std::atomic<std::uint64_t> counter{0};
@@ -169,6 +172,15 @@ class AtomicOutput {
     }
     if (temporary_directory_.empty()) throw std::runtime_error("cannot create temporary sky directory");
     temporary_ = temporary_directory_ + "/output";
+#ifndef _WIN32
+    const int output = ::open(temporary_.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (output < 0 || ::close(output) != 0) {
+      std::error_code error;
+      std::filesystem::remove(temporary_, error);
+      std::filesystem::remove(temporary_directory_, error);
+      throw std::runtime_error("cannot create private temporary sky file");
+    }
+#endif
     stream_.open(temporary_);
     if (!stream_) {
       std::error_code error;
