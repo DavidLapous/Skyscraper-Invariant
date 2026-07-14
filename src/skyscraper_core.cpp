@@ -271,8 +271,9 @@ class AtomicOutput {
     if (!*stream_ || ::fsync(output_descriptor_) != 0) throw std::runtime_error("failed to write sky file");
     stream_.reset();
     buffer_.reset();
-    if (::close(output_descriptor_) != 0) throw std::runtime_error("failed to write sky file");
+    const int output_descriptor = output_descriptor_;
     output_descriptor_ = -1;
+    if (::close(output_descriptor) != 0) throw std::runtime_error("failed to write sky file");
     if (::renameat(temporary_descriptor_, "output", parent_descriptor_, destination_name_.c_str()) != 0) {
       throw std::runtime_error("failed to replace sky file");
     }

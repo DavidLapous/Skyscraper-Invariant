@@ -219,7 +219,12 @@ int main() {
   expect_throw<std::runtime_error>([&] { hnf::write_sky(packed, destination_directory, "HNF1", "xy"); },
                                    "rename over directory accepted");
   for (const auto& entry : std::filesystem::directory_iterator(".")) {
-    check(entry.path().filename().string().rfind(destination_directory + ".tmp.", 0) != 0,
+#ifdef _WIN32
+    const std::string temporary_prefix = destination_directory + ".tmp.";
+#else
+    const std::string temporary_prefix = ".sky.tmp.";
+#endif
+    check(entry.path().filename().string().rfind(temporary_prefix, 0) != 0,
           "failed atomic write left temporary output");
   }
   std::filesystem::remove(destination_directory);
