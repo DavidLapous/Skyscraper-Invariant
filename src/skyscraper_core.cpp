@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <limits>
@@ -81,6 +82,17 @@ std::size_t grid_size(std::size_t nx, std::size_t ny) {
   return size;
 }
 
+void validate_grid_budget(std::size_t num_cells, std::size_t file_size) {
+  constexpr std::size_t minimum_budget = 1 << 20;
+  constexpr std::size_t cells_per_byte = 8;
+  const std::size_t proportional_budget = file_size > std::numeric_limits<std::size_t>::max() / cells_per_byte
+                                              ? std::numeric_limits<std::size_t>::max()
+                                              : file_size * cells_per_byte;
+  if (num_cells > std::max(minimum_budget, proportional_budget)) {
+    throw std::length_error("declared grid exceeds file size");
+  }
+}
+
 void validate_grid_result(const GridResult& result) {
   const std::size_t num_cells = grid_size(result.x_grid.size(), result.y_grid.size());
   if (result.x_grid.empty() || result.y_grid.empty() || result.source_offsets.size() != num_cells + 1 ||
@@ -132,14 +144,28 @@ class AtomicOutput {
   explicit AtomicOutput(const std::string& filename) : filename_(filename) {
     static std::atomic<std::uint64_t> counter{0};
     const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
-    temporary_ = filename + ".tmp." + std::to_string(nonce) + "." + std::to_string(counter++);
+    for (std::size_t attempt = 0; attempt < 100; ++attempt) {
+      temporary_directory_ =
+          filename + ".tmp." + std::to_string(nonce) + "." + std::to_string(counter++) + "." + std::to_string(attempt);
+      std::error_code error;
+      if (std::filesystem::create_directory(temporary_directory_, error)) break;
+      temporary_directory_.clear();
+    }
+    if (temporary_directory_.empty()) throw std::runtime_error("cannot create temporary sky directory");
+    temporary_ = temporary_directory_ + "/output";
     stream_.open(temporary_);
-    if (!stream_) throw std::runtime_error("cannot open temporary sky file for writing");
+    if (!stream_) {
+      std::error_code error;
+      std::filesystem::remove(temporary_directory_, error);
+      throw std::runtime_error("cannot open temporary sky file for writing");
+    }
   }
 
   ~AtomicOutput() {
     stream_.close();
-    if (!committed_) std::remove(temporary_.c_str());
+    std::error_code error;
+    if (!committed_) std::filesystem::remove(temporary_, error);
+    std::filesystem::remove(temporary_directory_, error);
   }
 
   std::ostream& stream() { return stream_; }
@@ -151,11 +177,14 @@ class AtomicOutput {
     if (std::rename(temporary_.c_str(), filename_.c_str()) != 0) {
       throw std::runtime_error("failed to replace sky file");
     }
+    std::error_code error;
+    std::filesystem::remove(temporary_directory_, error);
     committed_ = true;
   }
 
  private:
   std::string filename_;
+  std::string temporary_directory_;
   std::string temporary_;
   std::ofstream stream_;
   bool committed_ = false;
@@ -220,6 +249,11 @@ std::string number(double value) {
   return stream.str();
 }
 
+bool nearly_equal(double left, double right) {
+  const double scale = std::max({1.0, std::abs(left), std::abs(right)});
+  return std::abs(left - right) <= 32 * std::numeric_limits<double>::epsilon() * scale;
+}
+
 GridResult pack_factors(
     std::vector<double> x_grid,
     std::vector<double> y_grid,
@@ -254,7 +288,7 @@ GridResult pack_factors(
   return result;
 }
 
-SkyFile read_hnf1(std::istream& input, const std::string& orientation) {
+SkyFile read_hnf1(std::istream& input, const std::string& orientation, std::size_t file_size) {
   std::string line;
   if (!std::getline(input, line) || trim(line) != "orientation," + orientation) {
     throw std::invalid_argument("HNF1 orientation does not match requested orientation");
@@ -279,6 +313,7 @@ SkyFile read_hnf1(std::istream& input, const std::string& orientation) {
   auto x_grid = orientation == "xy" ? first : second;
   auto y_grid = orientation == "xy" ? second : first;
   const std::size_t num_cells = grid_size(x_grid.size(), y_grid.size());
+  validate_grid_budget(num_cells, file_size);
 
   using Factor = std::tuple<std::size_t, double, std::size_t, std::vector<std::vector<Degree>>>;
   std::vector<Factor> factors;
@@ -351,7 +386,7 @@ SkyFile read_legacy_hnf(std::istream& input, const std::string& orientation, std
   std::vector<double> first(first_size), second(second_size);
   for (std::size_t i = 0; i < first_size; ++i) first[i] = pairs[0].first + i * pairs[2].first;
   for (std::size_t i = 0; i < second_size; ++i) second[i] = pairs[0].second + i * pairs[2].second;
-  if (pairs[1].first != first.back() || pairs[1].second != second.back()) {
+  if (!nearly_equal(pairs[1].first, first.back()) || !nearly_equal(pairs[1].second, second.back())) {
     throw std::invalid_argument("lattice endpoint does not match dimensions and step");
   }
   auto x_grid = orientation == "xy" ? first : second;
@@ -361,6 +396,8 @@ SkyFile read_legacy_hnf(std::istream& input, const std::string& orientation, std
   std::vector<Factor> factors;
   std::size_t cell = 0;
   bool have_cell = false;
+  enum class GridOrder { unknown, row_column, column_row };
+  GridOrder grid_order = GridOrder::unknown;
   while (std::getline(input, line)) {
     line = trim(std::move(line));
     if (line.empty()) continue;
@@ -372,10 +409,23 @@ SkyFile read_legacy_hnf(std::istream& input, const std::string& orientation, std
       }
       const std::size_t i = parse_size(line.substr(2, first_comma - 2));
       const std::size_t j = parse_size(line.substr(first_comma + 1, second_comma - first_comma - 1));
-      if (i >= first_size || j >= second_size) throw std::invalid_argument("invalid grid cell");
       const Degree shown = parse_corner(line.substr(second_comma + 1), ',', "xy");
-      if (shown != Degree{first[i], second[j]}) throw std::invalid_argument("grid coordinate does not match index");
-      cell = orientation == "xy" ? j * first_size + i : i * x_grid.size() + j;
+      const bool row_column = i < second_size && j < first_size && nearly_equal(shown.first, first[j]) &&
+                              nearly_equal(shown.second, second[i]);
+      const bool column_row = i < first_size && j < second_size && nearly_equal(shown.first, first[i]) &&
+                              nearly_equal(shown.second, second[j]);
+      if ((grid_order == GridOrder::row_column && !row_column) ||
+          (grid_order == GridOrder::column_row && !column_row) || (!row_column && !column_row)) {
+        throw std::invalid_argument("grid coordinate does not match index");
+      }
+      if (grid_order == GridOrder::unknown && row_column != column_row) {
+        grid_order = row_column ? GridOrder::row_column : GridOrder::column_row;
+      }
+      const bool use_row_column = grid_order != GridOrder::column_row && row_column;
+      const std::size_t first_index = use_row_column ? j : i;
+      const std::size_t second_index = use_row_column ? i : j;
+      cell =
+          orientation == "xy" ? second_index * x_grid.size() + first_index : first_index * x_grid.size() + second_index;
       have_cell = true;
       continue;
     }
@@ -417,6 +467,10 @@ std::vector<double> filtered_landscape(const GridResult& result, double theta, s
   if (!regular(result.x_grid, step_x) || !regular(result.y_grid, step_y)) {
     throw std::invalid_argument("filtered landscape requires regular grids with positive steps");
   }
+  if (!std::isfinite(result.x_grid.back() - result.x_grid.front()) ||
+      !std::isfinite(result.y_grid.back() - result.y_grid.front())) {
+    throw std::invalid_argument("filtered landscape grid span must be finite");
+  }
 
   const std::size_t nx = result.x_grid.size();
   const std::size_t ny = result.y_grid.size();
@@ -426,6 +480,9 @@ std::vector<double> filtered_landscape(const GridResult& result, double theta, s
   }
   std::vector<double> output(levels * num_cells, 0.0);
   const double direction_slope = step_y / step_x;
+  if (!(direction_slope > 0) || !std::isfinite(direction_slope)) {
+    throw std::invalid_argument("filtered landscape direction must be finite");
+  }
   std::vector<double> lengths;
   for (std::size_t iy = 0; iy < ny; ++iy) {
     for (std::size_t ix = 0; ix < nx; ++ix) {
@@ -438,9 +495,13 @@ std::vector<double> filtered_landscape(const GridResult& result, double theta, s
           if (result.corner_offsets[piece] == result.corner_offsets[piece + 1]) continue;
           double length = std::numeric_limits<double>::infinity();
           for (std::size_t corner = result.corner_offsets[piece]; corner < result.corner_offsets[piece + 1]; ++corner) {
-            length = std::min(length,
-                              std::max(result.corners[corner].first - result.x_grid[ix],
-                                       (result.corners[corner].second - result.y_grid[iy]) / direction_slope));
+            const double dx = result.corners[corner].first - result.x_grid[ix];
+            const double dy = result.corners[corner].second - result.y_grid[iy];
+            const double scaled_dy = dy / direction_slope;
+            if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(scaled_dy)) {
+              throw std::invalid_argument("filtered landscape arithmetic is not finite");
+            }
+            length = std::min(length, std::max(dx, scaled_dy));
           }
           lengths.push_back(length);
         }
@@ -449,7 +510,13 @@ std::vector<double> filtered_landscape(const GridResult& result, double theta, s
       for (std::size_t level = 0; level < std::min(levels, lengths.size()); ++level) {
         const double half_length = lengths[level] / 2;
         for (std::size_t offset = 0; ix + offset < nx && iy + offset < ny; ++offset) {
-          const double value = std::max(0.0, half_length - std::abs(half_length - offset * step_x));
+          const double distance = result.x_grid[ix + offset] - result.x_grid[ix];
+          const double difference = half_length - distance;
+          const double raw_value = half_length - std::abs(difference);
+          if (!std::isfinite(distance) || !std::isfinite(difference) || !std::isfinite(raw_value)) {
+            throw std::invalid_argument("filtered landscape arithmetic is not finite");
+          }
+          const double value = std::max(0.0, raw_value);
           const std::size_t index = level * num_cells + (iy + offset) * nx + ix + offset;
           output[index] = std::max(output[index], value);
           if (offset != 0 && value == 0) break;
@@ -540,7 +607,7 @@ void write_sky(const GridResult& result,
       const std::size_t j = swap ? ix : iy;
       const Degree source{result.x_grid[ix], result.y_grid[iy]};
       const Degree shown = swap ? Degree{source.second, source.first} : source;
-      output << "G," << i << ',' << j << ", (" << number(shown.first) << ", " << number(shown.second) << ")\n";
+      output << "G," << j << ',' << i << ", (" << number(shown.first) << ", " << number(shown.second) << ")\n";
       for (std::size_t factor = result.source_offsets[cell]; factor < result.source_offsets[cell + 1]; ++factor) {
         for (std::size_t piece = result.staircase_offsets[factor]; piece < result.staircase_offsets[factor + 1];
              ++piece) {
@@ -574,7 +641,7 @@ SkyFile read_sky(const std::string& filename, const std::string& orientation) {
   header = trim(std::move(header));
   if (header == "HNF1") {
     try {
-      return read_hnf1(input, orientation);
+      return read_hnf1(input, orientation, file_size);
     } catch (const std::exception& error) {
       if (std::string(error.what()).rfind("HNF1 orientation", 0) == 0) throw;
       throw std::invalid_argument("Malformed HNF1 sky file");

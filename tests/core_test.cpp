@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <stdexcept>
@@ -120,7 +121,6 @@ int main() {
   const std::string hnf1_path = "skyscraper-core-test.HNF1";
   hnf::write_sky(packed, hnf1_path, "HNF1", "xy");
   const auto hnf1 = hnf::read_sky(hnf1_path, "xy");
-  std::remove(hnf1_path.c_str());
   check(hnf1.version == "HNF1" && !hnf1.grouping_lost, "HNF1 metadata");
   check(hnf1.result.x_grid == packed.x_grid && hnf1.result.y_grid == packed.y_grid &&
             hnf1.result.source_offsets == packed.source_offsets && hnf1.result.slopes == packed.slopes &&
@@ -129,6 +129,11 @@ int main() {
             hnf1.result.staircase_offsets == packed.staircase_offsets &&
             hnf1.result.corner_offsets == packed.corner_offsets && hnf1.result.corners == packed.corners,
         "HNF1 roundtrip");
+  auto replacement = packed;
+  replacement.slopes = {0.75};
+  hnf::write_sky(replacement, hnf1_path, "HNF1", "xy");
+  check(hnf::read_sky(hnf1_path, "xy").result.slopes == replacement.slopes, "atomic write did not replace destination");
+  std::remove(hnf1_path.c_str());
 
   const std::string legacy_path = "skyscraper-core-test.HNF";
   hnf::write_sky(packed, legacy_path, "HNF", "yx");
@@ -164,6 +169,26 @@ int main() {
   expect_throw<std::invalid_argument>([&] { hnf::read_sky(legacy_path, "xy"); }, "empty legacy piece accepted");
   std::remove(legacy_path.c_str());
 
+  for (const auto& [record, message] : {
+           std::pair{"G,1,2,(14,103)", "historical row-column grid record"},
+           std::pair{"G,2,1,(14,103)", "column-row compatibility grid record"},
+       }) {
+    std::ofstream file(legacy_path);
+    file << "HNF\n3,2\n(10,100),(14.000000000000002,103.00000000000001),(2,3)\n" << record << "\n1,(20;200)\n";
+    file.close();
+    const auto parsed = hnf::read_sky(legacy_path, "xy");
+    check(parsed.result.source_offsets == std::vector<std::size_t>({0, 0, 0, 0, 0, 0, 1}), message);
+    check(parsed.result.corners == std::vector<Degree>({{20, 200}}), message);
+  }
+  std::remove(legacy_path.c_str());
+
+  const auto historical_fixture =
+      std::filesystem::path(__FILE__).parent_path().parent_path() / "example_files/sky/two_circles.sky";
+  const auto historical = hnf::read_sky(historical_fixture.string(), "xy");
+  check(historical.result.x_grid.size() == 100 && historical.result.y_grid.size() == 100 &&
+            historical.result.source_offsets.size() == 10001 && !historical.result.slopes.empty(),
+        "historical legacy fixture");
+
   {
     std::ofstream file(legacy_path);
     file << "preserve";
@@ -176,10 +201,38 @@ int main() {
   check(preserved_content == "preserve", "invalid write destroyed destination");
   std::remove(legacy_path.c_str());
 
+  const std::string destination_directory = "skyscraper-core-test-directory";
+  std::filesystem::create_directory(destination_directory);
+  expect_throw<std::runtime_error>([&] { hnf::write_sky(packed, destination_directory, "HNF1", "xy"); },
+                                   "rename over directory accepted");
+  for (const auto& entry : std::filesystem::directory_iterator(".")) {
+    check(entry.path().filename().string().rfind(destination_directory + ".tmp.", 0) != 0,
+          "failed atomic write left temporary output");
+  }
+  std::filesystem::remove(destination_directory);
+
+  {
+    std::ofstream file(hnf1_path);
+    file << "HNF1\norientation,xy\nbounds,0,0,1,1\nx";
+    for (std::size_t i = 0; i < 1025; ++i) file << ',' << i;
+    file << "\ny";
+    for (std::size_t i = 0; i < 1025; ++i) file << ',' << i;
+    file << "\nEND,0,0,0\n";
+  }
+  expect_throw<std::invalid_argument>([&] { hnf::read_sky(hnf1_path, "xy"); }, "amplified HNF1 grid accepted");
+  std::remove(hnf1_path.c_str());
+
   auto overflowing_grid = packed;
-  overflowing_grid.x_grid = {-std::numeric_limits<double>::max(), std::numeric_limits<double>::max()};
+  overflowing_grid.x_grid = {-std::numeric_limits<double>::max(), 0, std::numeric_limits<double>::max()};
   overflowing_grid.source_offsets = {0, 1};
-  overflowing_grid.source_offsets.resize(11, 1);
+  overflowing_grid.source_offsets.resize(16, 1);
   expect_throw<std::invalid_argument>([&] { hnf::filtered_landscape(overflowing_grid, 0, 1); },
-                                      "overflowing grid step accepted");
+                                      "overflowing grid span accepted");
+
+  auto underflowing_direction = packed;
+  underflowing_direction.x_grid = {0, std::numeric_limits<double>::max()};
+  underflowing_direction.y_grid = {0, std::numeric_limits<double>::denorm_min()};
+  underflowing_direction.source_offsets = {0, 1, 1, 1, 1};
+  expect_throw<std::invalid_argument>([&] { hnf::filtered_landscape(underflowing_direction, 0, 1); },
+                                      "underflowing landscape direction accepted");
 }

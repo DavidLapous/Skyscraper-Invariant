@@ -22,7 +22,7 @@ Search reconstructs the complete F2 Grassmannian for every current induced/quoti
 
 ## Landscape and serialization
 
-`filtered_landscape` evaluates packed staircase data on regular positive grids and returns contiguous level-major, y-major, x-minor values. Levels are nonincreasing. `HNF1` serialization preserves packed factors, groups, empty pieces, bounds, and either coordinate orientation; a counted footer rejects truncated files. Legacy `HNF` roundtrips exactly representable regular-grid geometry but loses factor grouping and rejects empty pieces. Writes replace destinations atomically after complete temporary-file output.
+`filtered_landscape` evaluates packed staircase data on regular positive grids and returns contiguous level-major, y-major, x-minor values. Levels are nonincreasing; nonfinite derived geometry is rejected. `HNF1` serialization preserves packed factors, groups, empty pieces, bounds, and either coordinate orientation; a counted footer rejects truncated files and file-proportional grid limits prevent allocation amplification. This internal format was not released before the counted footer. Legacy `HNF` writes historical `G,row,column` records, reads both historical and interim column-row records, roundtrips exactly representable regular-grid geometry, loses factor grouping, and rejects empty pieces. Writes use exclusive same-directory temporary directories and atomically replace destinations on supported POSIX filesystems after complete output.
 
 ## Oracle
 
@@ -30,4 +30,4 @@ Legacy fixed-grid CLI path remains correctness oracle. Dynamic path remains lega
 
 Evidence: `tests/core_test.cpp`.
 
-Release tests cover clipped/negative areas, complete F2 counts through rank three, same-sized truncated-cache replacement, equal-slope maximal tied sum, actual rank-three HN decomposition, empty grades, rank-one direct sums, packed offsets, induced-rank caps, filtered landscapes, and both sky formats.
+Release tests cover clipped/negative areas, complete F2 counts through rank three, same-sized truncated-cache replacement, equal-slope maximal tied sum, actual rank-three HN decomposition, empty grades, rank-one direct sums, packed offsets, induced-rank caps, filtered landscapes, both legacy grid-index conventions, bounded HNF1 allocation, destination replacement and cleanup, and both sky formats.
