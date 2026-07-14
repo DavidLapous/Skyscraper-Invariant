@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 
@@ -223,12 +224,36 @@ int main() {
   }
   std::filesystem::remove(destination_directory);
 
+#ifndef _WIN32
+  const std::string unsafe_directory = "skyscraper-core-unsafe-directory";
+  std::filesystem::create_directory(unsafe_directory);
+  std::filesystem::permissions(unsafe_directory, std::filesystem::perms::all, std::filesystem::perm_options::replace);
+  expect_throw<std::runtime_error>([&] { hnf::write_sky(packed, unsafe_directory + "/data.HNF1", "HNF1", "xy"); },
+                                   "shared non-sticky output directory accepted");
+  std::filesystem::remove(unsafe_directory);
+#endif
+
+  hnf::GridResult sparse_grid;
+  sparse_grid.x_grid.resize(512);
+  sparse_grid.y_grid.resize(512);
+  std::iota(sparse_grid.x_grid.begin(), sparse_grid.x_grid.end(), 0.0);
+  std::iota(sparse_grid.y_grid.begin(), sparse_grid.y_grid.end(), 0.0);
+  sparse_grid.measure_lower = {0, 0};
+  sparse_grid.measure_upper = {511, 511};
+  sparse_grid.source_offsets.resize(512 * 512 + 1);
+  sparse_grid.staircase_offsets = {0};
+  sparse_grid.corner_offsets = {0};
+  hnf::write_sky(sparse_grid, hnf1_path, "HNF1", "xy");
+  check(hnf::read_sky(hnf1_path, "xy").result.source_offsets.size() == sparse_grid.source_offsets.size(),
+        "sparse HNF1 writer-reader policy mismatch");
+  std::remove(hnf1_path.c_str());
+
   {
     std::ofstream file(hnf1_path);
     file << "HNF1\norientation,xy\nbounds,0,0,1,1\nx";
-    for (std::size_t i = 0; i < 1025; ++i) file << ',' << i;
+    for (std::size_t i = 0; i < 2900; ++i) file << ',' << i;
     file << "\ny";
-    for (std::size_t i = 0; i < 1025; ++i) file << ',' << i;
+    for (std::size_t i = 0; i < 2900; ++i) file << ',' << i;
     file << "\nEND,0,0,0\n";
   }
   expect_throw<std::invalid_argument>([&] { hnf::read_sky(hnf1_path, "xy"); }, "amplified HNF1 grid accepted");

@@ -85,20 +85,13 @@ std::size_t grid_size(std::size_t nx, std::size_t ny) {
   return size;
 }
 
-void validate_grid_budget(std::size_t num_cells, std::size_t file_size) {
-  constexpr std::size_t minimum_bytes = 1 << 20;
+void validate_grid_budget(std::size_t num_cells) {
   constexpr std::size_t maximum_bytes = 64 << 20;
-  constexpr std::size_t output_bytes_per_input_byte = 8;
-  const std::size_t proportional_bytes =
-      file_size > maximum_bytes / output_bytes_per_input_byte ? maximum_bytes : file_size * output_bytes_per_input_byte;
-  const std::size_t allocation_budget = std::clamp(proportional_bytes, minimum_bytes, maximum_bytes);
   if (num_cells >= std::numeric_limits<std::size_t>::max() / sizeof(std::size_t)) {
-    throw std::length_error("declared grid exceeds file size");
+    throw std::length_error("grid exceeds HNF1 cell limit");
   }
   const std::size_t source_offset_bytes = (num_cells + 1) * sizeof(std::size_t);
-  if (source_offset_bytes > allocation_budget) {
-    throw std::length_error("declared grid exceeds file size");
-  }
+  if (source_offset_bytes > maximum_bytes) throw std::length_error("grid exceeds HNF1 cell limit");
 }
 
 void validate_grid_result(const GridResult& result) {
@@ -150,6 +143,16 @@ void validate_grid_result(const GridResult& result) {
 class AtomicOutput {
  public:
   explicit AtomicOutput(const std::string& filename) : filename_(filename) {
+#ifndef _WIN32
+    const auto parent = std::filesystem::path(filename).has_parent_path()
+                            ? std::filesystem::path(filename).parent_path()
+                            : std::filesystem::path(".");
+    struct stat parent_status{};
+    if (::stat(parent.c_str(), &parent_status) != 0 || !S_ISDIR(parent_status.st_mode) ||
+        ((parent_status.st_mode & (S_IWGRP | S_IWOTH)) != 0 && (parent_status.st_mode & S_ISVTX) == 0)) {
+      throw std::runtime_error("sky output parent directory must not be shared and non-sticky");
+    }
+#endif
     static std::atomic<std::uint64_t> counter{0};
     const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
     for (std::size_t attempt = 0; attempt < 100; ++attempt) {
@@ -302,7 +305,7 @@ GridResult pack_factors(
   return result;
 }
 
-SkyFile read_hnf1(std::istream& input, const std::string& orientation, std::size_t file_size) {
+SkyFile read_hnf1(std::istream& input, const std::string& orientation) {
   std::string line;
   if (!std::getline(input, line) || trim(line) != "orientation," + orientation) {
     throw std::invalid_argument("HNF1 orientation does not match requested orientation");
@@ -327,7 +330,7 @@ SkyFile read_hnf1(std::istream& input, const std::string& orientation, std::size
   auto x_grid = orientation == "xy" ? first : second;
   auto y_grid = orientation == "xy" ? second : first;
   const std::size_t num_cells = grid_size(x_grid.size(), y_grid.size());
-  validate_grid_budget(num_cells, file_size);
+  validate_grid_budget(num_cells);
 
   using Factor = std::tuple<std::size_t, double, std::size_t, std::vector<std::vector<Degree>>>;
   std::vector<Factor> factors;
@@ -556,6 +559,7 @@ void write_sky(const GridResult& result,
   validate_orientation(orientation);
   validate_grid_result(result);
   if (version != "HNF" && version != "HNF1") throw std::invalid_argument("version must be 'HNF' or 'HNF1'");
+  if (version == "HNF1") validate_grid_budget(grid_size(result.x_grid.size(), result.y_grid.size()));
 
   const bool swap = orientation == "yx";
   const auto& first = swap ? result.y_grid : result.x_grid;
@@ -657,7 +661,7 @@ SkyFile read_sky(const std::string& filename, const std::string& orientation) {
   header = trim(std::move(header));
   if (header == "HNF1") {
     try {
-      return read_hnf1(input, orientation, file_size);
+      return read_hnf1(input, orientation);
     } catch (const std::exception& error) {
       if (std::string(error.what()).rfind("HNF1 orientation", 0) == 0) throw;
       throw std::invalid_argument("Malformed HNF1 sky file");
