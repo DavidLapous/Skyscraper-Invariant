@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -11,6 +12,7 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <memory>
 #include <regex>
 #include <sstream>
 #include <stdexcept>
@@ -142,63 +144,143 @@ void validate_grid_result(const GridResult& result) {
   }
 }
 
+#ifndef _WIN32
+class FileDescriptorBuffer final : public std::streambuf {
+ public:
+  explicit FileDescriptorBuffer(int descriptor) : descriptor_(descriptor) { setp(buffer_, buffer_ + sizeof(buffer_)); }
+
+  ~FileDescriptorBuffer() override { sync(); }
+
+ protected:
+  int sync() override { return flush() ? 0 : -1; }
+
+  int_type overflow(int_type character) override {
+    if (!flush()) return traits_type::eof();
+    if (!traits_type::eq_int_type(character, traits_type::eof())) {
+      *pptr() = traits_type::to_char_type(character);
+      pbump(1);
+    }
+    return traits_type::not_eof(character);
+  }
+
+ private:
+  bool flush() {
+    std::ptrdiff_t remaining = pptr() - pbase();
+    const char* data = pbase();
+    while (remaining > 0) {
+      const ssize_t written = ::write(descriptor_, data, static_cast<std::size_t>(remaining));
+      if (written < 0 && errno == EINTR) continue;
+      if (written <= 0) return false;
+      data += written;
+      remaining -= written;
+    }
+    setp(buffer_, buffer_ + sizeof(buffer_));
+    return true;
+  }
+
+  int descriptor_;
+  char buffer_[8192];
+};
+#endif
+
 class AtomicOutput {
  public:
   explicit AtomicOutput(const std::string& filename) : filename_(filename) {
+    static std::atomic<std::uint64_t> counter{0};
+    const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
 #ifndef _WIN32
     const auto parent = std::filesystem::path(filename).has_parent_path()
                             ? std::filesystem::path(filename).parent_path()
                             : std::filesystem::path(".");
+    destination_name_ = std::filesystem::path(filename).filename().string();
+    parent_descriptor_ = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY);
     struct stat parent_status{};
-    if (::stat(parent.c_str(), &parent_status) != 0 || !S_ISDIR(parent_status.st_mode) ||
-        (parent_status.st_uid != ::geteuid() && parent_status.st_uid != 0) ||
+    if (destination_name_.empty() || parent_descriptor_ < 0 || ::fstat(parent_descriptor_, &parent_status) != 0 ||
+        !S_ISDIR(parent_status.st_mode) || (parent_status.st_uid != ::geteuid() && parent_status.st_uid != 0) ||
         ((parent_status.st_mode & (S_IWGRP | S_IWOTH)) != 0 && (parent_status.st_mode & S_ISVTX) == 0)) {
+      cleanup_posix();
       throw std::runtime_error("sky output parent directory is not trusted");
     }
-#endif
-    static std::atomic<std::uint64_t> counter{0};
-    const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+    for (std::size_t attempt = 0; attempt < 100; ++attempt) {
+      temporary_name_ =
+          ".sky.tmp." + std::to_string(nonce) + "." + std::to_string(counter++) + "." + std::to_string(attempt);
+      if (::mkdirat(parent_descriptor_, temporary_name_.c_str(), 0700) == 0) break;
+      temporary_name_.clear();
+    }
+    if (temporary_name_.empty()) {
+      cleanup_posix();
+      throw std::runtime_error("cannot create temporary sky directory");
+    }
+    temporary_descriptor_ = ::openat(parent_descriptor_, temporary_name_.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (temporary_descriptor_ >= 0) {
+      output_descriptor_ = ::openat(temporary_descriptor_, "output", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    }
+    if (output_descriptor_ < 0) {
+      cleanup_posix();
+      throw std::runtime_error("cannot create private temporary sky file");
+    }
+    try {
+      buffer_ = std::make_unique<FileDescriptorBuffer>(output_descriptor_);
+      stream_ = std::make_unique<std::ostream>(buffer_.get());
+    } catch (...) {
+      cleanup_posix();
+      throw;
+    }
+#else
     for (std::size_t attempt = 0; attempt < 100; ++attempt) {
       temporary_directory_ =
           filename + ".tmp." + std::to_string(nonce) + "." + std::to_string(counter++) + "." + std::to_string(attempt);
-#ifdef _WIN32
       std::error_code error;
       const bool created = std::filesystem::create_directory(temporary_directory_, error);
-#else
-      const bool created = ::mkdir(temporary_directory_.c_str(), 0700) == 0;
-#endif
       if (created) break;
       temporary_directory_.clear();
     }
     if (temporary_directory_.empty()) throw std::runtime_error("cannot create temporary sky directory");
     temporary_ = temporary_directory_ + "/output";
-#ifndef _WIN32
-    const int output = ::open(temporary_.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
-    if (output < 0 || ::close(output) != 0) {
-      std::error_code error;
-      std::filesystem::remove(temporary_, error);
-      std::filesystem::remove(temporary_directory_, error);
-      throw std::runtime_error("cannot create private temporary sky file");
-    }
-#endif
     stream_.open(temporary_);
     if (!stream_) {
       std::error_code error;
       std::filesystem::remove(temporary_directory_, error);
       throw std::runtime_error("cannot open temporary sky file for writing");
     }
+#endif
   }
 
   ~AtomicOutput() {
+#ifndef _WIN32
+    cleanup_posix();
+#else
     stream_.close();
     std::error_code error;
     if (!committed_) std::filesystem::remove(temporary_, error);
     std::filesystem::remove(temporary_directory_, error);
+#endif
   }
 
-  std::ostream& stream() { return stream_; }
+  std::ostream& stream() {
+#ifndef _WIN32
+    return *stream_;
+#else
+    return stream_;
+#endif
+  }
 
   void commit() {
+#ifndef _WIN32
+    stream_->flush();
+    if (!*stream_ || ::fsync(output_descriptor_) != 0) throw std::runtime_error("failed to write sky file");
+    stream_.reset();
+    buffer_.reset();
+    if (::close(output_descriptor_) != 0) throw std::runtime_error("failed to write sky file");
+    output_descriptor_ = -1;
+    if (::renameat(temporary_descriptor_, "output", parent_descriptor_, destination_name_.c_str()) != 0) {
+      throw std::runtime_error("failed to replace sky file");
+    }
+    committed_ = true;
+    ::close(temporary_descriptor_);
+    temporary_descriptor_ = -1;
+    ::unlinkat(parent_descriptor_, temporary_name_.c_str(), AT_REMOVEDIR);
+#else
     stream_.flush();
     stream_.close();
     if (!stream_) throw std::runtime_error("failed to write sky file");
@@ -208,13 +290,43 @@ class AtomicOutput {
     std::error_code error;
     std::filesystem::remove(temporary_directory_, error);
     committed_ = true;
+#endif
   }
 
  private:
-  std::string filename_;
+#ifndef _WIN32
+  void cleanup_posix() noexcept {
+    stream_.reset();
+    buffer_.reset();
+    if (output_descriptor_ >= 0) {
+      ::close(output_descriptor_);
+      output_descriptor_ = -1;
+    }
+    if (temporary_descriptor_ >= 0) {
+      if (!committed_) ::unlinkat(temporary_descriptor_, "output", 0);
+      ::close(temporary_descriptor_);
+      temporary_descriptor_ = -1;
+    }
+    if (parent_descriptor_ >= 0) {
+      if (!temporary_name_.empty()) ::unlinkat(parent_descriptor_, temporary_name_.c_str(), AT_REMOVEDIR);
+      ::close(parent_descriptor_);
+      parent_descriptor_ = -1;
+    }
+  }
+
+  std::string destination_name_;
+  std::string temporary_name_;
+  int parent_descriptor_ = -1;
+  int temporary_descriptor_ = -1;
+  int output_descriptor_ = -1;
+  std::unique_ptr<FileDescriptorBuffer> buffer_;
+  std::unique_ptr<std::ostream> stream_;
+#else
   std::string temporary_directory_;
   std::string temporary_;
   std::ofstream stream_;
+#endif
+  std::string filename_;
   bool committed_ = false;
 };
 
