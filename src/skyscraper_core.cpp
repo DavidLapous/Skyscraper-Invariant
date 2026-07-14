@@ -15,6 +15,9 @@
 #include <sstream>
 #include <stdexcept>
 #include <tuple>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 namespace hnf {
 
@@ -83,12 +86,17 @@ std::size_t grid_size(std::size_t nx, std::size_t ny) {
 }
 
 void validate_grid_budget(std::size_t num_cells, std::size_t file_size) {
-  constexpr std::size_t minimum_budget = 1 << 20;
-  constexpr std::size_t cells_per_byte = 8;
-  const std::size_t proportional_budget = file_size > std::numeric_limits<std::size_t>::max() / cells_per_byte
-                                              ? std::numeric_limits<std::size_t>::max()
-                                              : file_size * cells_per_byte;
-  if (num_cells > std::max(minimum_budget, proportional_budget)) {
+  constexpr std::size_t minimum_bytes = 1 << 20;
+  constexpr std::size_t maximum_bytes = 64 << 20;
+  constexpr std::size_t output_bytes_per_input_byte = 8;
+  const std::size_t proportional_bytes =
+      file_size > maximum_bytes / output_bytes_per_input_byte ? maximum_bytes : file_size * output_bytes_per_input_byte;
+  const std::size_t allocation_budget = std::clamp(proportional_bytes, minimum_bytes, maximum_bytes);
+  if (num_cells >= std::numeric_limits<std::size_t>::max() / sizeof(std::size_t)) {
+    throw std::length_error("declared grid exceeds file size");
+  }
+  const std::size_t source_offset_bytes = (num_cells + 1) * sizeof(std::size_t);
+  if (source_offset_bytes > allocation_budget) {
     throw std::length_error("declared grid exceeds file size");
   }
 }
@@ -147,8 +155,13 @@ class AtomicOutput {
     for (std::size_t attempt = 0; attempt < 100; ++attempt) {
       temporary_directory_ =
           filename + ".tmp." + std::to_string(nonce) + "." + std::to_string(counter++) + "." + std::to_string(attempt);
+#ifdef _WIN32
       std::error_code error;
-      if (std::filesystem::create_directory(temporary_directory_, error)) break;
+      const bool created = std::filesystem::create_directory(temporary_directory_, error);
+#else
+      const bool created = ::mkdir(temporary_directory_.c_str(), 0700) == 0;
+#endif
+      if (created) break;
       temporary_directory_.clear();
     }
     if (temporary_directory_.empty()) throw std::runtime_error("cannot create temporary sky directory");
@@ -249,9 +262,10 @@ std::string number(double value) {
   return stream.str();
 }
 
-bool nearly_equal(double left, double right) {
+bool nearly_equal(double left, double right, double maximum_tolerance = std::numeric_limits<double>::infinity()) {
   const double scale = std::max({1.0, std::abs(left), std::abs(right)});
-  return std::abs(left - right) <= 32 * std::numeric_limits<double>::epsilon() * scale;
+  const double tolerance = std::min(32 * std::numeric_limits<double>::epsilon() * scale, maximum_tolerance);
+  return std::abs(left - right) <= tolerance;
 }
 
 GridResult pack_factors(
@@ -410,10 +424,12 @@ SkyFile read_legacy_hnf(std::istream& input, const std::string& orientation, std
       const std::size_t i = parse_size(line.substr(2, first_comma - 2));
       const std::size_t j = parse_size(line.substr(first_comma + 1, second_comma - first_comma - 1));
       const Degree shown = parse_corner(line.substr(second_comma + 1), ',', "xy");
-      const bool row_column = i < second_size && j < first_size && nearly_equal(shown.first, first[j]) &&
-                              nearly_equal(shown.second, second[i]);
-      const bool column_row = i < first_size && j < second_size && nearly_equal(shown.first, first[i]) &&
-                              nearly_equal(shown.second, second[j]);
+      const bool row_column = i < second_size && j < first_size &&
+                              nearly_equal(shown.first, first[j], pairs[2].first / 4) &&
+                              nearly_equal(shown.second, second[i], pairs[2].second / 4);
+      const bool column_row = i < first_size && j < second_size &&
+                              nearly_equal(shown.first, first[i], pairs[2].first / 4) &&
+                              nearly_equal(shown.second, second[j], pairs[2].second / 4);
       if ((grid_order == GridOrder::row_column && !row_column) ||
           (grid_order == GridOrder::column_row && !column_row) || (!row_column && !column_row)) {
         throw std::invalid_argument("grid coordinate does not match index");

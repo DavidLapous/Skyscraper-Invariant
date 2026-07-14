@@ -182,6 +182,18 @@ int main() {
   }
   std::remove(legacy_path.c_str());
 
+  for (const auto& [record, message] : {
+           std::pair{"G,2,1,(1e-16,2e-16)", "fine historical row-column grid record"},
+           std::pair{"G,1,2,(1e-16,2e-16)", "fine column-row compatibility grid record"},
+       }) {
+    std::ofstream file(legacy_path);
+    file << "HNF\n3,3\n(0,0),(2e-16,2e-16),(1e-16,1e-16)\n" << record << "\n1,(1;1)\n";
+    file.close();
+    const auto parsed = hnf::read_sky(legacy_path, "xy");
+    check(parsed.result.source_offsets == std::vector<std::size_t>({0, 0, 0, 0, 0, 0, 0, 0, 1, 1}), message);
+  }
+  std::remove(legacy_path.c_str());
+
   const auto historical_fixture =
       std::filesystem::path(__FILE__).parent_path().parent_path() / "example_files/sky/two_circles.sky";
   const auto historical = hnf::read_sky(historical_fixture.string(), "xy");
