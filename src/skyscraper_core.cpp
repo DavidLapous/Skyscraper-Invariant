@@ -627,11 +627,37 @@ std::vector<double> filtered_landscape(const GridResult& result, double theta, s
   if (!(direction_slope > 0) || !std::isfinite(direction_slope)) {
     throw std::invalid_argument("filtered landscape direction must be finite");
   }
+  // A positive length L at diagonal position s is the tent max(0, min(d, L - d)), d = x[p] - x[s], evaluated as
+  // half - |half - d|. Each level of each diagonal is the pointwise maximum of its tents, followed by the running
+  // minimum over levels; nonpositive lengths contribute nothing.
+  const auto tent_value = [](double half, double distance) { return std::max(0.0, half - std::abs(half - distance)); };
+  struct Start {
+    std::size_t position;
+    std::size_t begin;
+    std::size_t count;
+  };
+  struct Tent {
+    std::size_t position;
+    double length;
+    double half;
+  };
   std::vector<double> lengths;
-  for (std::size_t iy = 0; iy < ny; ++iy) {
-    for (std::size_t ix = 0; ix < nx; ++ix) {
-      lengths.clear();
+  std::vector<double> diagonal_lengths;
+  std::vector<Start> starts;
+  std::vector<Tent> retained;
+  for (std::size_t diagonal = 0; diagonal + 1 < nx + ny; ++diagonal) {
+    const std::size_t ix0 = diagonal < nx ? diagonal : 0;
+    const std::size_t iy0 = diagonal < nx ? 0 : diagonal + 1 - nx;
+    const std::size_t diagonal_size = std::min(nx - ix0, ny - iy0);
+    const double* const x = result.x_grid.data() + ix0;
+    diagonal_lengths.clear();
+    starts.clear();
+    for (std::size_t position = 0; position < diagonal_size; ++position) {
+      const std::size_t ix = ix0 + position;
+      const std::size_t iy = iy0 + position;
       const std::size_t cell = iy * nx + ix;
+      if (result.source_offsets[cell] == result.source_offsets[cell + 1]) continue;
+      lengths.clear();
       for (std::size_t factor = result.source_offsets[cell]; factor < result.source_offsets[cell + 1]; ++factor) {
         if (result.slopes[factor] < theta) continue;
         for (std::size_t piece = result.staircase_offsets[factor]; piece < result.staircase_offsets[factor + 1];
@@ -650,28 +676,80 @@ std::vector<double> filtered_landscape(const GridResult& result, double theta, s
           lengths.push_back(length);
         }
       }
-      std::sort(lengths.begin(), lengths.end(), std::greater<double>());
-      for (std::size_t level = 0; level < std::min(levels, lengths.size()); ++level) {
-        const double half_length = lengths[level] / 2;
-        for (std::size_t offset = 0; ix + offset < nx && iy + offset < ny; ++offset) {
-          const double distance = result.x_grid[ix + offset] - result.x_grid[ix];
-          const double difference = half_length - distance;
-          const double raw_value = half_length - std::abs(difference);
-          if (!std::isfinite(distance) || !std::isfinite(difference) || !std::isfinite(raw_value)) {
-            throw std::invalid_argument("filtered landscape arithmetic is not finite");
+      if (lengths.empty() || position + 1 == diagonal_size) continue;
+      const double step = x[position + 1] - x[position];
+      const std::size_t kept = std::min(levels, lengths.size());
+      if (kept < lengths.size()) {
+        std::partial_sort(lengths.begin(), lengths.begin() + kept, lengths.end(), std::greater<double>());
+      } else {
+        std::sort(lengths.begin(), lengths.end(), std::greater<double>());
+      }
+      // At the next grid point the former evaluator dropped a positive tent whose value rounds to zero, which zero
+      // marks here, and sampled each selected nonpositive length once, rejecting overflow; those follow the positives.
+      std::size_t count = 0;
+      for (std::size_t level = 0; level < kept; ++level) {
+        const double half = lengths[level] / 2;
+        if (lengths[level] > 0) {
+          if (tent_value(half, step) > 0) {
+            count = level + 1;
+          } else {
+            lengths[level] = 0;
           }
-          const double value = std::max(0.0, raw_value);
-          const std::size_t index = level * num_cells + (iy + offset) * nx + ix + offset;
-          output[index] = std::max(output[index], value);
-          if (offset != 0 && value == 0) break;
+          continue;
+        }
+        const double difference = half - step;
+        if (!std::isfinite(difference) || !std::isfinite(half - std::abs(difference))) {
+          throw std::invalid_argument("filtered landscape arithmetic is not finite");
         }
       }
+      if (count == 0) continue;
+      starts.push_back({position, diagonal_lengths.size(), count});
+      diagonal_lengths.insert(diagonal_lengths.end(), lengths.begin(), lengths.begin() + count);
     }
-  }
-  for (std::size_t level = 1; level < levels; ++level) {
-    for (std::size_t cell = 0; cell < num_cells; ++cell) {
-      output[level * num_cells + cell] =
-          std::min(output[(level - 1) * num_cells + cell], output[level * num_cells + cell]);
+    for (std::size_t level = 0; !starts.empty(); ++level) {
+      // Retained tents have increasing starts, ends, and midpoints, because a tent ending no later than its retained
+      // predecessor lies below it. At x, the best falling tent is the last one whose midpoint is at or before x, and
+      // the best rising tent is the next one; `falling` counts the former prefix and only moves forward.
+      double* const values = output.data() + level * num_cells;
+      retained.clear();
+      std::size_t falling = 0;
+      std::size_t next = 0;
+      const auto sweep_to = [&](std::size_t end) {
+        for (; next < end && !retained.empty(); ++next) {
+          const double here = x[next];
+          while (falling < retained.size() &&
+                 retained[falling].half - (here - x[retained[falling].position]) <= 0) {
+            ++falling;
+          }
+          double value = 0;
+          if (falling > 0) value = tent_value(retained[falling - 1].half, here - x[retained[falling - 1].position]);
+          if (falling < retained.size()) {
+            value = std::max(value, tent_value(retained[falling].half, here - x[retained[falling].position]));
+          } else if (value == 0) {
+            retained.clear();
+            falling = 0;
+          }
+          if (value == 0) continue;
+          const std::size_t cell = (iy0 + next) * nx + ix0 + next;
+          values[cell] = level == 0 ? value : std::min((values - num_cells)[cell], value);
+        }
+        next = end;
+      };
+      for (const Start& start : starts) {
+        sweep_to(start.position + 1);
+        const double length = diagonal_lengths[start.begin + level];
+        if (length == 0) continue;
+        // Compare ends through the start gap and lengths: absolute ends may overflow or round away short lengths.
+        if (!retained.empty() &&
+            retained.back().length - length >= x[start.position] - x[retained.back().position]) {
+          continue;
+        }
+        retained.push_back({start.position, length, length / 2});
+      }
+      sweep_to(diagonal_size);
+      starts.erase(std::remove_if(starts.begin(), starts.end(),
+                                  [level](const Start& start) { return start.count == level + 1; }),
+                   starts.end());
     }
   }
   return output;

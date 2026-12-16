@@ -1,14 +1,18 @@
 #include "hnf_at.hpp"
 #include "skyscraper_core.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <numeric>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 using hnf::Degree;
 
@@ -25,6 +29,292 @@ void expect_throw(Function function, const char* message) {
     return;
   }
   throw std::runtime_error(message);
+}
+
+struct LandscapeFactor {
+  double slope;
+  std::vector<std::vector<Degree>> pieces;
+};
+using LandscapeCells = std::vector<std::vector<LandscapeFactor>>;
+
+hnf::GridResult landscape_input(const std::vector<double>& x_grid,
+                                const std::vector<double>& y_grid,
+                                const LandscapeCells& cells) {
+  hnf::GridResult result;
+  result.x_grid = x_grid;
+  result.y_grid = y_grid;
+  result.measure_lower = {x_grid.front(), y_grid.front()};
+  result.measure_upper = {x_grid.back(), y_grid.back()};
+  result.source_offsets = {0};
+  result.staircase_offsets = {0};
+  result.corner_offsets = {0};
+  for (const auto& cell : cells) {
+    for (const auto& factor : cell) {
+      result.slopes.push_back(factor.slope);
+      result.factor_ranks.push_back(factor.pieces.size());
+      result.factor_group_ids.push_back(result.factor_group_ids.size());
+      for (const auto& piece : factor.pieces) {
+        result.corners.insert(result.corners.end(), piece.begin(), piece.end());
+        result.corner_offsets.push_back(result.corners.size());
+      }
+      result.staircase_offsets.push_back(result.corner_offsets.size() - 1);
+    }
+    result.source_offsets.push_back(result.slopes.size());
+  }
+  return result;
+}
+
+// One slope-one factor per cell with a single-corner piece per length; grids must have equal first steps. Corners
+// reached only through y keep fractional lengths exact at large x offsets (nonpositive lengths become zero).
+LandscapeCells tent_cells(const std::vector<double>& x_grid,
+                          const std::vector<double>& y_grid,
+                          const std::vector<std::vector<double>>& lengths,
+                          bool through_y = false) {
+  LandscapeCells cells(lengths.size());
+  for (std::size_t cell = 0; cell < lengths.size(); ++cell) {
+    if (lengths[cell].empty()) continue;
+    const double x = x_grid[cell % x_grid.size()];
+    const double y = y_grid[cell / x_grid.size()];
+    LandscapeFactor factor{1, {}};
+    for (double length : lengths[cell]) factor.pieces.push_back({{through_y ? x : x + length, y + length}});
+    cells[cell].push_back(factor);
+  }
+  return cells;
+}
+
+// The former per-tent evaluator, kept as the parity oracle for filtered_landscape on valid inputs.
+std::vector<double> legacy_landscape(const hnf::GridResult& result, double theta, std::size_t levels) {
+  const std::size_t nx = result.x_grid.size();
+  const std::size_t ny = result.y_grid.size();
+  const std::size_t num_cells = nx * ny;
+  const double direction_slope = (result.y_grid[1] - result.y_grid[0]) / (result.x_grid[1] - result.x_grid[0]);
+  std::vector<double> output(levels * num_cells, 0.0);
+  std::vector<double> lengths;
+  for (std::size_t iy = 0; iy < ny; ++iy) {
+    for (std::size_t ix = 0; ix < nx; ++ix) {
+      lengths.clear();
+      const std::size_t cell = iy * nx + ix;
+      for (std::size_t factor = result.source_offsets[cell]; factor < result.source_offsets[cell + 1]; ++factor) {
+        if (result.slopes[factor] < theta) continue;
+        for (std::size_t piece = result.staircase_offsets[factor]; piece < result.staircase_offsets[factor + 1];
+             ++piece) {
+          if (result.corner_offsets[piece] == result.corner_offsets[piece + 1]) continue;
+          double length = std::numeric_limits<double>::infinity();
+          for (std::size_t corner = result.corner_offsets[piece]; corner < result.corner_offsets[piece + 1]; ++corner) {
+            const double dx = result.corners[corner][0] - result.x_grid[ix];
+            const double dy = result.corners[corner][1] - result.y_grid[iy];
+            length = std::min(length, std::max(dx, dy / direction_slope));
+          }
+          lengths.push_back(length);
+        }
+      }
+      std::sort(lengths.begin(), lengths.end(), std::greater<double>());
+      for (std::size_t level = 0; level < std::min(levels, lengths.size()); ++level) {
+        const double half_length = lengths[level] / 2;
+        for (std::size_t offset = 0; ix + offset < nx && iy + offset < ny; ++offset) {
+          const double distance = result.x_grid[ix + offset] - result.x_grid[ix];
+          const double value = std::max(0.0, half_length - std::abs(half_length - distance));
+          double& entry = output[level * num_cells + (iy + offset) * nx + ix + offset];
+          entry = std::max(entry, value);
+          if (offset != 0 && value == 0) break;
+        }
+      }
+    }
+  }
+  for (std::size_t level = 1; level < levels; ++level) {
+    for (std::size_t cell = 0; cell < num_cells; ++cell) {
+      output[level * num_cells + cell] =
+          std::min(output[(level - 1) * num_cells + cell], output[level * num_cells + cell]);
+    }
+  }
+  return output;
+}
+
+std::vector<double> main_diagonal(const std::vector<double>& landscape, std::size_t side, std::size_t level) {
+  std::vector<double> values(side);
+  for (std::size_t i = 0; i < side; ++i) values[i] = landscape[level * side * side + i * (side + 1)];
+  return values;
+}
+
+void filtered_landscape_tests() {
+  // Midpoints on and between grid points, equal lengths at one cell, a contained tent with a tied end, and a
+  // falling/rising crossing at x = 3.
+  const std::vector<double> unit{0, 1, 2, 3, 4, 5, 6, 7};
+  std::vector<std::vector<double>> lengths(64);
+  lengths[0] = {3, 4};
+  lengths[2 * 9] = {4, 4};
+  lengths[3 * 9] = {3};
+  const auto ties = landscape_input(unit, unit, tent_cells(unit, unit, lengths));
+  const auto tied = hnf::filtered_landscape(ties, 0, 3);
+  check(tied == legacy_landscape(ties, 0, 3), "tied landscape differs from legacy evaluator");
+  check(main_diagonal(tied, 8, 0) == std::vector<double>({0, 1, 2, 1, 2, 1, 0, 0}) &&
+            main_diagonal(tied, 8, 1) == std::vector<double>({0, 1, 1, 1, 2, 1, 0, 0}) &&
+            main_diagonal(tied, 8, 2) == std::vector<double>(8, 0),
+        "tied landscape values");
+  double diagonal_sum = 0;
+  for (std::size_t level = 0; level < 3; ++level) {
+    for (double value : main_diagonal(tied, 8, level)) diagonal_sum += value;
+  }
+  check(std::accumulate(tied.begin(), tied.end(), 0.0) == diagonal_sum, "tied landscape left its diagonal");
+
+  // Irregular positive spacing accepted by the regularity check uses actual coordinates.
+  const double e = std::ldexp(1.0, -20);
+  const std::vector<double> irregular{0, 1 + e, 2 - e / 2, 3 + e, 4, 5 - e, 6 + e / 2, 7};
+  std::vector<double> regular_y(8);
+  for (std::size_t i = 0; i < 8; ++i) regular_y[i] = i * (1 + e);
+  lengths.assign(64, {});
+  lengths[0] = {4};
+  lengths[9] = {3.5};
+  lengths[4 * 9] = {2, 1};
+  const auto skewed = landscape_input(irregular, regular_y, tent_cells(irregular, regular_y, lengths, true));
+  const auto skewed_values = hnf::filtered_landscape(skewed, 0, 2);
+  check(skewed_values == legacy_landscape(skewed, 0, 2), "irregular landscape differs from legacy evaluator");
+  check(main_diagonal(skewed_values, 8, 0) == std::vector<double>({0, 1 + e, 2 - e / 2, 1.5, 0.5 + e, 1 - e, 0, 0}) &&
+            main_diagonal(skewed_values, 8, 1) == std::vector<double>({0, 0, 0, 0, 0, e, 0, 0}),
+        "irregular landscape values");
+  auto rejected = skewed;
+  rejected.x_grid[3] += 1e-3;
+  expect_throw<std::invalid_argument>([&] { hnf::filtered_landscape(rejected, 0, 1); }, "irregular grid accepted");
+
+  // Empty grids, low slopes, empty pieces, nonpositive lengths, tents shorter than a step and diagonal ends.
+  const std::vector<double> x5{0, 1, 2, 3, 4};
+  const std::vector<double> y4{0, 1, 2, 3};
+  LandscapeCells sparse(20);
+  sparse[0] = {{0, {{{3, 3}}}}};
+  sparse[1] = {{1, {{}, {{1, 0}}}}};
+  sparse[5] = {{1, {{{-1, 0}}}}};
+  sparse[6] = {{1, {{{1.5, 1.5}}}}};
+  sparse[4] = {{1, {{{7, 3}}}}};
+  sparse[17] = {{1, {{{5, 6}}}}};
+  const auto zero_input = landscape_input(x5, y4, sparse);
+  const auto zero = hnf::filtered_landscape(zero_input, 0.5, 3);
+  check(zero.size() == 60 && std::all_of(zero.begin(), zero.end(), [](double value) { return value == 0; }) &&
+            zero == legacy_landscape(zero_input, 0.5, 3),
+        "zero landscape values");
+  const auto empty = hnf::filtered_landscape(landscape_input(x5, y4, LandscapeCells(20)), 0, 2);
+  check(empty == std::vector<double>(40, 0), "empty landscape values");
+
+  // Every qualifying piece is validated, including one whose length would be discarded.
+  const std::vector<double> huge_y{1e308, 1e308 + 1e301};
+  LandscapeCells nonfinite(4);
+  nonfinite[0] = {{1, {{{2e301, 1e308 + 2e301}}}}, {1, {{{-1, -std::numeric_limits<double>::max()}}}}};
+  const auto nonfinite_input = landscape_input({0, 1e301}, huge_y, nonfinite);
+  expect_throw<std::invalid_argument>([&] { hnf::filtered_landscape(nonfinite_input, 0, 1); },
+                                      "nonfinite discarded piece accepted");
+  nonfinite[0][1].slope = -1;
+  const auto skipped_input = landscape_input({0, 1e301}, huge_y, nonfinite);
+  const auto skipped = hnf::filtered_landscape(skipped_input, 0, 1);
+  check(skipped[3] > 0 && skipped == legacy_landscape(skipped_input, 0, 1), "low-slope nonfinite piece validated");
+
+  // A selected nonpositive length keeps the former overflow check at its first forward sample; unselected ones do not.
+  const std::vector<double> wide{0, 1e308};
+  LandscapeCells negative(4);
+  negative[0] = {{1, {{{-1, -1}}, {{-1e308, -1e308}}, {{5e307, 5e307}}}}};
+  const auto negative_input = landscape_input(wide, wide, negative);
+  check(hnf::filtered_landscape(negative_input, 0, 2) == legacy_landscape(negative_input, 0, 2),
+        "unselected nonpositive overflow rejected");
+  expect_throw<std::invalid_argument>([&] { hnf::filtered_landscape(negative_input, 0, 3); },
+                                      "selected nonpositive overflow accepted");
+
+  // Small exhaustive oracle: one optional length per main-diagonal start of a 5 x 5 grid.
+  const double options[] = {-1, 0, 0.5, 1, 1.5, 2, 3, 4.5};
+  for (std::size_t code = 0; code < 6561; ++code) {
+    std::vector<std::vector<double>> choices(25);
+    for (std::size_t position = 0, rest = code; position < 4; ++position, rest /= 9) {
+      if (rest % 9 != 0) choices[position * 6] = {options[rest % 9 - 1]};
+    }
+    const auto input = landscape_input(x5, x5, tent_cells(x5, x5, choices));
+    check(hnf::filtered_landscape(input, 0, 1) == legacy_landscape(input, 0, 1),
+          "exhaustive landscape differs from legacy evaluator");
+  }
+
+  // Randomized dyadic oracle on irregular grids with factors, thresholds, multi-corner and empty pieces, and varying
+  // levels: every level count is a prefix of the larger one and levels are nonincreasing.
+  std::uint64_t state = 0x9e3779b97f4a7c15u;
+  const auto next = [&](std::uint64_t bound) {
+    state = state * 6364136223846793005u + 1442695040888963407u;
+    return static_cast<std::size_t>((state >> 33) % bound);
+  };
+  const double quarter_step = std::ldexp(1.0, -22);
+  for (std::size_t trial = 0; trial < 400; ++trial) {
+    const std::size_t nx = 2 + next(8);
+    const std::size_t ny = 2 + next(8);
+    const double step = next(2) ? 1 : 0.5;
+    std::vector<double> x_grid(nx);
+    std::vector<double> y_grid(ny);
+    const double x_origin = (static_cast<double>(next(64)) - 32) / 4;
+    for (std::size_t i = 0; i < nx; ++i) {
+      x_grid[i] = x_origin + i * step + (i == 0 ? 0 : (static_cast<double>(next(7)) - 3) * quarter_step);
+    }
+    const double y_step = x_grid[1] - x_grid[0];
+    const double y_origin = (static_cast<double>(next(64)) - 32) / 4;
+    for (std::size_t i = 0; i < ny; ++i) y_grid[i] = y_origin + i * y_step;
+    LandscapeCells cells(nx * ny);
+    for (std::size_t cell = 0; cell < cells.size(); ++cell) {
+      const double x = x_grid[cell % nx];
+      const double y = y_grid[cell / nx];
+      for (std::size_t factor = next(4); factor > 0; --factor) {
+        LandscapeFactor generated{static_cast<double>(next(4)) / 2, {}};
+        for (std::size_t piece = next(4); piece > 0; --piece) {
+          std::vector<Degree> corners;
+          for (std::size_t corner = next(3); corner > 0; --corner) {
+            const double corner_x = x + (static_cast<double>(next(29)) - 4) / 4;
+            corners.push_back({corner_x, y + (static_cast<double>(next(29)) - 4) / 4});
+          }
+          generated.pieces.push_back(corners);
+        }
+        cells[cell].push_back(generated);
+      }
+    }
+    const auto input = landscape_input(x_grid, y_grid, cells);
+    const double theta = static_cast<double>(next(4)) / 2;
+    const std::size_t levels = 1 + next(6);
+    const auto values = hnf::filtered_landscape(input, theta, levels);
+    check(values == legacy_landscape(input, theta, levels), "random landscape differs from legacy evaluator");
+    const std::size_t num_cells = nx * ny;
+    for (std::size_t prefix = 1; prefix < levels; ++prefix) {
+      check(hnf::filtered_landscape(input, theta, prefix) ==
+                std::vector<double>(values.begin(), values.begin() + prefix * num_cells),
+            "landscape level prefix changed");
+    }
+    for (std::size_t index = num_cells; index < values.size(); ++index) {
+      check(values[index] <= values[index - num_cells], "landscape levels increase");
+    }
+  }
+
+  // Long-diagonal adversary: nested tents beyond the end, a shared end, alternating short/long, and record ends.
+  // Only differences matter, so a 2^52 offset with fractional lengths must give identical values.
+  const std::size_t side = 384;
+  std::vector<double> long_x(side);
+  std::vector<double> offset_x(side);
+  for (std::size_t i = 0; i < side; ++i) {
+    long_x[i] = static_cast<double>(i);
+    offset_x[i] = std::ldexp(1.0, 52) + static_cast<double>(i);
+  }
+  lengths.assign(side * side, {});
+  for (std::size_t t = 0; t < side; ++t) {
+    lengths[t * (side + 1)] = {2.0 * (side - t), static_cast<double>(side - 1 - t), t % 2 ? 1.5 : side / 2.0,
+                               side / 4.0 + t / 2.0};
+  }
+  const auto adversary = landscape_input(long_x, long_x, tent_cells(long_x, long_x, lengths, true));
+  const auto adversary_values = hnf::filtered_landscape(adversary, 0, 4);
+  check(adversary_values == legacy_landscape(adversary, 0, 4), "long diagonal differs from legacy evaluator");
+  const auto offset = landscape_input(offset_x, long_x, tent_cells(offset_x, long_x, lengths, true));
+  check(hnf::filtered_landscape(offset, 0, 4) == adversary_values, "large offset changed landscape");
+
+  // Disparate scales keep the legacy rule: a tent whose first step rounds to zero is dropped (2^20 at step 2^-40),
+  // and the level minimum then clears level one where level zero lost that tent.
+  const double u = std::ldexp(1.0, -40);
+  const std::vector<double> tiny{0, u, 2 * u, 3 * u, 4 * u, 5 * u};
+  lengths.assign(36, {});
+  lengths[0] = {std::ldexp(1.0, 20), 3 * u};
+  lengths[7] = {4 * u};
+  const auto disparate = landscape_input(tiny, tiny, tent_cells(tiny, tiny, lengths, true));
+  const auto disparate_values = hnf::filtered_landscape(disparate, 0, 2);
+  check(disparate_values == legacy_landscape(disparate, 0, 2) &&
+            main_diagonal(disparate_values, 6, 0) == std::vector<double>({0, 0, u, 2 * u, u, 0}) &&
+            main_diagonal(disparate_values, 6, 1) == std::vector<double>({0, 0, u, 0, 0, 0}),
+        "disparate-scale landscape values");
 }
 
 hnf::Presentation interval(std::size_t rank = 1) {
@@ -296,6 +586,7 @@ int main() {
         "landscape values");
   check(std::all_of(landscape.begin() + 25, landscape.end(), [](double value) { return value == 0; }),
         "landscape levels");
+  filtered_landscape_tests();
 
   const std::string hnf1_path = "skyscraper-core-test.HNF1";
   hnf::write_sky(packed, hnf1_path, "HNF1", "xy");
