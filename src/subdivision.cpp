@@ -1,5 +1,17 @@
 #include "subdivision.hpp"
 
+// CGAL 6 changed CGAL::intersection() to return std::optional<std::variant<...>>;
+// CGAL 5 returned boost::optional<boost::variant<...>>. Both accessors take a
+// pointer to the variant and return T*, so a single alias covers both.
+#include <CGAL/version.h>
+#if CGAL_VERSION_NR >= 1060000000
+  #include <variant>
+  #define HNF_VARIANT_GET_IF std::get_if
+#else
+  #include <boost/variant.hpp>
+  #define HNF_VARIANT_GET_IF boost::get
+#endif
+
 namespace hnf {
 
 std::vector<Point_3> dual_points_polys(const vec<std::array<double,3>>& polynomials){
@@ -79,7 +91,7 @@ std::optional<Segment_2> clip_segment_to_box(const Point_2& p1, const Point_2& p
                                                const BoundingBox& box) {
     auto result = CGAL::intersection(Segment_2(p1, p2), box.to_cgal_rect());
     if (result) {
-        if (const Segment_2* seg = boost::get<Segment_2>(&*result)) {
+        if (const Segment_2* seg = HNF_VARIANT_GET_IF<Segment_2>(&*result)) {
             return *seg;
         }
     }
@@ -92,7 +104,7 @@ std::optional<Segment_2> clip_ray_to_box(const Point_2& source, const K::Vector_
     K::Ray_2 ray(source, dir);
     auto result = CGAL::intersection(ray, box.to_cgal_rect());
     if (result) {
-        if (const Segment_2* seg = boost::get<Segment_2>(&*result)) {
+        if (const Segment_2* seg = HNF_VARIANT_GET_IF<Segment_2>(&*result)) {
             return *seg;
         }
     }
@@ -298,8 +310,8 @@ Arrangement subdivision_from_polynomials( const vec<SparseMatrix<int>>& subspace
                                                  const vec<R2Mat>& submodules,
                                                  const r2degree& cell_start, 
                                                  const r2degree& cell_end, const bool info = true) {
-    BoundingBox box{cell_start.first, cell_end.first, 
-                           cell_start.second, cell_end.second};
+    BoundingBox box{cell_start[0], cell_end[0],
+                           cell_start[1], cell_end[1]};
     // Build convex hull in dual space
     std::vector<Point_3> dual_points = dual_points_polys(polynomials);
     std::map<Point_3, size_t> point_to_index;
@@ -359,13 +371,12 @@ Slope_subdivision compute_slope_subdivision(Uni_B1& res,
             std::exit(1);
     }
     vec<R2Mat> submodules = vec<R2Mat>();
+    X.sort_compatibly();
     for(size_t i = 1; i < subspaces[k-1].size(); i++){
         //skip i = 0, because it is the empty space
         auto ungraded_subspace = subspaces[k-1][i];
         int num_gens = ungraded_subspace.get_num_cols();
-        R2Mat subspace = R2Mat(ungraded_subspace);
-        subspace.row_degrees = X.row_degrees;
-        subspace.col_degrees = vec<r2degree>(num_gens, X.row_degrees[0]);
+        R2Mat subspace = graded_subspace(X, ungraded_subspace);
             assert(subspace.get_num_rows() == X.get_num_rows());
             assert(subspace.get_num_cols() == num_gens);
         submodules.emplace_back(X.submodule_generated_by(subspace));

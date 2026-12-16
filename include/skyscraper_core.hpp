@@ -1,6 +1,6 @@
 #pragma once
 
-#include "grlina/graded_linalg.hpp"
+#include "dynamic_matrix_adapter.hpp"
 
 #include <cstddef>
 #include <string>
@@ -9,7 +9,7 @@
 namespace hnf {
 
 using Degree = graded_linalg::r2degree;
-using Presentation = graded_linalg::R2GradedSparseMatrix<int>;
+using Presentation = R2Mat;
 using F2Subspaces = std::vector<std::vector<std::vector<graded_linalg::SparseMatrix<int>>>>;
 
 double normalized_support_area(const std::vector<std::vector<Degree>>& degree_blocks,
@@ -28,7 +28,7 @@ struct GridResult {
   std::string algorithm = "fixed-exhaustive";
   std::string field = "F2";
   std::string coordinate_order = "y-major,x-minor";
-  std::string backend_revision = "9c484a798aca448f7c6a9305a249b57e9bb389c9+multipers-core-v1";
+  std::string backend_revision = "bc8ad2593ded423cc230555d5d866b32cdf190de+multipers-core-v1";
   double slope_tie_relative_tolerance = 1e-12;
 
   std::vector<std::size_t> source_offsets;

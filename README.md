@@ -1,5 +1,7 @@
 # Skyscraper Invariant
 
+Current version: **0.2.1**
+
 Software for computing the Skyscraper invariant of persistence modules over $\mathbb{R}^2$.
 
 **Author:** Jan Jendrysiak  
@@ -98,6 +100,22 @@ sudo make install
 - `-DBUILD_EXP=ON` — Build only experimental executables (`hnf_at_origin`, `random_uni_B1`, `large_induced_indecomposables`)
 
 Debug builds append a `_debug` suffix to executables.
+
+### Matrix inputs
+
+The C++ entry points accept `CoordGradedSparseMatrix<Scalar, Dimension, Index>`,
+`GridGradedSparseMatrix<Scalar, Dimension, Index>`,
+`R2GradedSparseMatrix<Index, Storage>`, and modules over these types.
+`R2CSCMat` is `R2GradedSparseMatrix<int, CSCStorage<int>>`.
+CSC entries are copied into editable vector columns before computation. Direct
+coordinates are embedded in a grid; grid inputs retain their unused coordinates.
+Both fixed and smart grid computations keep one working copy for the entire run.
+The caller's matrices and stored resolutions are preserved.
+
+The invariant requires two grading parameters. Its existing geometry uses
+`double` and its combinatorial core uses `int`: coordinates must be exactly
+representable as doubles, and ranks and grid-axis sizes must fit `int`.
+Conversion fails explicitly rather than merging distinct coordinates.
 
 ---
 

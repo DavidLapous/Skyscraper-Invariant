@@ -28,12 +28,10 @@ void expect_throw(Function function, const char* message) {
 }
 
 hnf::Presentation interval(std::size_t rank = 1) {
-  hnf::Presentation module(static_cast<int>(rank), static_cast<int>(rank));
-  module.data.resize(rank);
-  module.row_degrees.assign(rank, {0, 0});
-  module.col_degrees.assign(rank, {1, 1});
-  for (std::size_t i = 0; i < rank; ++i) module.data[i] = {static_cast<int>(i)};
-  return module;
+  graded_linalg::array<int> columns(rank);
+  for (std::size_t i = 0; i < rank; ++i) columns[i] = {static_cast<int>(i)};
+  return hnf::Presentation(static_cast<int>(rank), static_cast<int>(rank), columns,
+                           std::vector<Degree>(rank, Degree{1, 1}), std::vector<Degree>(rank, Degree{0, 0}));
 }
 }  // namespace
 

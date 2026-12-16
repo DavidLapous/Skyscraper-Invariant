@@ -28,11 +28,11 @@ namespace hnf {
 double normalized_support_area(const std::vector<std::vector<Degree>>& degree_blocks,
                                const Degree& lower,
                                const Degree& upper) {
-  const double width = upper.first - lower.first;
-  const double height = upper.second - lower.second;
+  const double width = upper[0] - lower[0];
+  const double height = upper[1] - lower[1];
   const double rectangle_area = width * height;
-  if (!std::isfinite(lower.first) || !std::isfinite(lower.second) || !std::isfinite(upper.first) ||
-      !std::isfinite(upper.second) || width <= 0 || height <= 0 || !std::isfinite(rectangle_area) ||
+  if (!std::isfinite(lower[0]) || !std::isfinite(lower[1]) || !std::isfinite(upper[0]) ||
+      !std::isfinite(upper[1]) || width <= 0 || height <= 0 || !std::isfinite(rectangle_area) ||
       rectangle_area <= 0) {
     throw std::invalid_argument(
         "support rectangle must be finite with upper coordinates greater than lower coordinates");
@@ -44,11 +44,11 @@ double normalized_support_area(const std::vector<std::vector<Degree>>& degree_bl
   double area = 0;
   for (std::size_t j = 0; j < degree_blocks.size(); ++j) {
     for (const auto& degree : degree_blocks[j]) {
-      if (!std::isfinite(degree.first) || !std::isfinite(degree.second)) {
+      if (!std::isfinite(degree[0]) || !std::isfinite(degree[1])) {
         throw std::invalid_argument("free-resolution degree must be finite");
       }
-      const double contribution = std::max(0.0, upper.first - std::max(lower.first, degree.first)) *
-                                  std::max(0.0, upper.second - std::max(lower.second, degree.second));
+      const double contribution = std::max(0.0, upper[0] - std::max(lower[0], degree[0])) *
+                                  std::max(0.0, upper[1] - std::max(lower[1], degree[1]));
       area += (j % 2 == 0 ? contribution : -contribution);
     }
   }
@@ -123,7 +123,7 @@ void validate_grid_result(const GridResult& result) {
       !std::all_of(result.y_grid.begin(), result.y_grid.end(), finite) ||
       !std::all_of(result.slopes.begin(), result.slopes.end(), finite) ||
       !std::all_of(result.corners.begin(), result.corners.end(), [&](const Degree& corner) {
-        return finite(corner.first) && finite(corner.second);
+        return finite(corner[0]) && finite(corner[1]);
       })) {
     throw std::invalid_argument("grids, slopes, and corners must be finite");
   }
@@ -135,10 +135,10 @@ void validate_grid_result(const GridResult& result) {
       }
     }
   }
-  const double width = result.measure_upper.first - result.measure_lower.first;
-  const double height = result.measure_upper.second - result.measure_lower.second;
-  if (!finite(result.measure_lower.first) || !finite(result.measure_lower.second) ||
-      !finite(result.measure_upper.first) || !finite(result.measure_upper.second) || !(width > 0) || !(height > 0) ||
+  const double width = result.measure_upper[0] - result.measure_lower[0];
+  const double height = result.measure_upper[1] - result.measure_lower[1];
+  if (!finite(result.measure_lower[0]) || !finite(result.measure_lower[1]) ||
+      !finite(result.measure_upper[0]) || !finite(result.measure_upper[1]) || !(width > 0) || !(height > 0) ||
       !finite(width) || !finite(height)) {
     throw std::invalid_argument("measure bounds must define a finite nonempty rectangle");
   }
@@ -381,7 +381,7 @@ Degree parse_corner(const std::string& value, char delimiter, const std::string&
   const auto fields = split(stripped.substr(1, stripped.size() - 2), delimiter);
   if (fields.size() != 2) throw std::invalid_argument("malformed corner");
   const Degree corner{parse_double(fields[0]), parse_double(fields[1])};
-  return orientation == "xy" ? corner : Degree{corner.second, corner.first};
+  return orientation == "xy" ? corner : Degree{corner[1], corner[0]};
 }
 
 std::string number(double value) {
@@ -519,16 +519,16 @@ SkyFile read_legacy_hnf(std::istream& input, const std::string& orientation, std
     if ((!pairs.empty() && separator != ",") || (pairs.empty() && !separator.empty())) {
       throw std::invalid_argument("malformed lattice data");
     }
-    pairs.emplace_back(parse_double((*it)[1]), parse_double((*it)[2]));
+    pairs.push_back({parse_double((*it)[1]), parse_double((*it)[2])});
     consumed = it->position() + it->length();
   }
-  if (pairs.size() != 3 || !trim(line.substr(consumed)).empty() || pairs[2].first <= 0 || pairs[2].second <= 0) {
+  if (pairs.size() != 3 || !trim(line.substr(consumed)).empty() || pairs[2][0] <= 0 || pairs[2][1] <= 0) {
     throw std::invalid_argument("malformed lattice data");
   }
   std::vector<double> first(first_size), second(second_size);
-  for (std::size_t i = 0; i < first_size; ++i) first[i] = pairs[0].first + i * pairs[2].first;
-  for (std::size_t i = 0; i < second_size; ++i) second[i] = pairs[0].second + i * pairs[2].second;
-  if (!nearly_equal(pairs[1].first, first.back()) || !nearly_equal(pairs[1].second, second.back())) {
+  for (std::size_t i = 0; i < first_size; ++i) first[i] = pairs[0][0] + i * pairs[2][0];
+  for (std::size_t i = 0; i < second_size; ++i) second[i] = pairs[0][1] + i * pairs[2][1];
+  if (!nearly_equal(pairs[1][0], first.back()) || !nearly_equal(pairs[1][1], second.back())) {
     throw std::invalid_argument("lattice endpoint does not match dimensions and step");
   }
   auto x_grid = orientation == "xy" ? first : second;
@@ -553,11 +553,11 @@ SkyFile read_legacy_hnf(std::istream& input, const std::string& orientation, std
       const std::size_t j = parse_size(line.substr(first_comma + 1, second_comma - first_comma - 1));
       const Degree shown = parse_corner(line.substr(second_comma + 1), ',', "xy");
       const bool row_column = i < second_size && j < first_size &&
-                              nearly_equal(shown.first, first[j], pairs[2].first / 4) &&
-                              nearly_equal(shown.second, second[i], pairs[2].second / 4);
+                              nearly_equal(shown[0], first[j], pairs[2][0] / 4) &&
+                              nearly_equal(shown[1], second[i], pairs[2][1] / 4);
       const bool column_row = i < first_size && j < second_size &&
-                              nearly_equal(shown.first, first[i], pairs[2].first / 4) &&
-                              nearly_equal(shown.second, second[j], pairs[2].second / 4);
+                              nearly_equal(shown[0], first[i], pairs[2][0] / 4) &&
+                              nearly_equal(shown[1], second[j], pairs[2][1] / 4);
       if ((grid_order == GridOrder::row_column && !row_column) ||
           (grid_order == GridOrder::column_row && !column_row) || (!row_column && !column_row)) {
         throw std::invalid_argument("grid coordinate does not match index");
@@ -639,8 +639,8 @@ std::vector<double> filtered_landscape(const GridResult& result, double theta, s
           if (result.corner_offsets[piece] == result.corner_offsets[piece + 1]) continue;
           double length = std::numeric_limits<double>::infinity();
           for (std::size_t corner = result.corner_offsets[piece]; corner < result.corner_offsets[piece + 1]; ++corner) {
-            const double dx = result.corners[corner].first - result.x_grid[ix];
-            const double dy = result.corners[corner].second - result.y_grid[iy];
+            const double dx = result.corners[corner][0] - result.x_grid[ix];
+            const double dy = result.corners[corner][1] - result.y_grid[iy];
             const double scaled_dy = dy / direction_slope;
             if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(scaled_dy)) {
               throw std::invalid_argument("filtered landscape arithmetic is not finite");
@@ -714,9 +714,9 @@ void write_sky(const GridResult& result,
   AtomicOutput file(filename);
   std::ostream& output = file.stream();
   if (version == "HNF1") {
-    output << "HNF1\norientation," << orientation << "\nbounds," << number(result.measure_lower.first) << ','
-           << number(result.measure_lower.second) << ',' << number(result.measure_upper.first) << ','
-           << number(result.measure_upper.second) << "\nx";
+    output << "HNF1\norientation," << orientation << "\nbounds," << number(result.measure_lower[0]) << ','
+           << number(result.measure_lower[1]) << ',' << number(result.measure_upper[0]) << ','
+           << number(result.measure_upper[1]) << "\nx";
     for (double value : first) output << ',' << number(value);
     output << "\ny";
     for (double value : second) output << ',' << number(value);
@@ -730,8 +730,8 @@ void write_sky(const GridResult& result,
           output << 'P';
           for (std::size_t corner = result.corner_offsets[piece]; corner < result.corner_offsets[piece + 1]; ++corner) {
             const Degree shown =
-                swap ? Degree{result.corners[corner].second, result.corners[corner].first} : result.corners[corner];
-            output << ",(" << number(shown.first) << ';' << number(shown.second) << ')';
+                swap ? Degree{result.corners[corner][1], result.corners[corner][0]} : result.corners[corner];
+            output << ",(" << number(shown[0]) << ';' << number(shown[1]) << ')';
           }
           output << '\n';
         }
@@ -751,16 +751,16 @@ void write_sky(const GridResult& result,
       const std::size_t i = swap ? iy : ix;
       const std::size_t j = swap ? ix : iy;
       const Degree source{result.x_grid[ix], result.y_grid[iy]};
-      const Degree shown = swap ? Degree{source.second, source.first} : source;
-      output << "G," << j << ',' << i << ", (" << number(shown.first) << ", " << number(shown.second) << ")\n";
+      const Degree shown = swap ? Degree{source[1], source[0]} : source;
+      output << "G," << j << ',' << i << ", (" << number(shown[0]) << ", " << number(shown[1]) << ")\n";
       for (std::size_t factor = result.source_offsets[cell]; factor < result.source_offsets[cell + 1]; ++factor) {
         for (std::size_t piece = result.staircase_offsets[factor]; piece < result.staircase_offsets[factor + 1];
              ++piece) {
           output << number(result.slopes[factor]);
           for (std::size_t corner = result.corner_offsets[piece]; corner < result.corner_offsets[piece + 1]; ++corner) {
             const Degree shown_corner =
-                swap ? Degree{result.corners[corner].second, result.corners[corner].first} : result.corners[corner];
-            output << ",(" << number(shown_corner.first) << ';' << number(shown_corner.second) << ')';
+                swap ? Degree{result.corners[corner][1], result.corners[corner][0]} : result.corners[corner];
+            output << ",(" << number(shown_corner[0]) << ';' << number(shown_corner[1]) << ')';
           }
           output << '\n';
         }

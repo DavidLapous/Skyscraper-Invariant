@@ -1,13 +1,15 @@
 #include <grlina/graded_linalg.hpp>
 #include <iostream>
 #include <filesystem>
+#include <grlina/quiver_representations.hpp>
 
 using namespace graded_linalg;
 
 
 void compute_quiver_rep(std::filesystem::path input_path, std::filesystem::path output_path, const int optional_value = 0, const bool gap_output = false) {
     
-    R2GradedSparseMatrix<int> presentation = R2GradedSparseMatrix<int>(input_path.string());
+    R2Module<int> module(input_path.string());
+    auto presentation = module.presentation();
 
     vec<r2degree> vertices;
     array<int> edges;
@@ -19,7 +21,7 @@ void compute_quiver_rep(std::filesystem::path input_path, std::filesystem::path 
         edges = equidistant_grid_edges<int>(optional_value, optional_value);
         // edges = minimal_directed_graph<r2degree, int>(vertices); could change to this
     }
-    QuiverRepresentation<int, r2degree> rep = presentation.induced_quiver_rep(vertices, edges);
+    auto rep = presentation.induced_quiver_rep(vertices, edges);
 
     std::ofstream output_file(output_path);
     if (!output_file.is_open()) {

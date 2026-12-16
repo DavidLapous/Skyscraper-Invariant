@@ -32,12 +32,37 @@ void skyscraper_invariant(const R2Mat& input,
     const pair<r2degree>& bounds,
     std::size_t max_rank = 7);
 
+inline void skyscraper_invariant(const R2PModule& input,
+    vec<HN_factors>& result,
+    vec<vec<vec<SparseMatrix<int>>>>& subspaces,
+    const pair<r2degree>& bounds, std::size_t max_rank = 7) {
+    skyscraper_invariant(input.presentation(), result, subspaces, bounds, max_rank);
+}
+
+template<class Matrix, std::enable_if_t<is_adapted_matrix<Matrix>::value, int> = 0>
+void skyscraper_invariant(const Matrix& input,
+    vec<HN_factors>& result,
+    vec<vec<vec<SparseMatrix<int>>>>& subspaces,
+    const pair<r2degree>& bounds, std::size_t max_rank = 7) {
+    auto working = editable_presentation(input);
+    skyscraper_invariant(working, result, subspaces, bounds, max_rank);
+}
+
+template<class Matrix, std::enable_if_t<is_adapted_matrix<Matrix>::value, int> = 0>
+void skyscraper_invariant(const Module<Matrix>& input,
+    vec<HN_factors>& result,
+    vec<vec<vec<SparseMatrix<int>>>>& subspaces,
+    const pair<r2degree>& bounds, std::size_t max_rank = 7) {
+    skyscraper_invariant(input.presentation(), result, subspaces, bounds, max_rank);
+}
+
 template<typename Container>
 vec<HN_factors> skyscraper_invariant_sum(Container& summands,
         vec<vec<vec<SparseMatrix<int>>>>& subspaces,
         const pair<r2degree>& bounds) {
     vec<HN_factors> result;
-    for(R2Mat& X : summands){
+    for(auto& summand : summands){
+        auto&& X = module_presentation(summand);
         skyscraper_invariant(X, result, subspaces, bounds);
     }
     return result;
@@ -48,7 +73,9 @@ void skyscraper_invariant_sum_append(Container& summands,
         vec<HN_factors> & result,
         vec<vec<vec<SparseMatrix<int>>>>& subspaces,
         const pair<r2degree>& bounds) {
-    for(R2Mat& X : summands){
+    for(auto& summand : summands){
+        auto&& X = module_presentation(summand);
+        require_two_parameters(X);
         if(X.get_num_rows() == 0){
             continue;
         } else if(X.get_num_rows() == 1){

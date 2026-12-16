@@ -66,10 +66,7 @@ HN_factors split_into_intervals(Uni_B1& stable_module){
     double slope = stable_module.slope_value;
     
     while(pres.get_num_rows() > 0){
-        R2Mat subspace = R2Mat(1, pres.get_num_rows());
-        subspace.data = {{0}};
-        subspace.row_degrees = pres.row_degrees;
-        subspace.col_degrees = vec<r2degree>(1, pres.row_degrees[0]);
+        R2Mat subspace = graded_subspace(pres, SparseMatrix<int>(1, pres.get_num_rows(), array<int>{{0}}));
         R2Mat submodule_pres = pres.submodule_generated_by(subspace);
         submodule_pres.minimize();
         intervals.emplace_back(Uni_B1(submodule_pres));
@@ -167,9 +164,7 @@ vec<Uni_B1> get_slopes_at_dim(const R2Mat& X,
         if(num_gens == 0){
             continue;
         }
-        R2Mat subspace = R2Mat(ungraded_subspace);
-        subspace.row_degrees = X.row_degrees;
-        subspace.col_degrees = vec<r2degree>(num_gens, X.row_degrees[0]);
+        R2Mat subspace = graded_subspace(X, ungraded_subspace);
         if (subspace.get_num_rows() != X.get_num_rows() || subspace.get_num_cols() != num_gens) {
             throw std::logic_error("malformed enumerated F2 subspace");
         }
@@ -195,9 +190,7 @@ void find_scss_of_dim(const R2Mat& X,
         if(num_gens == 0){
             continue;
         }
-        R2Mat subspace = R2Mat(ungraded_subspace);
-        subspace.row_degrees = X.row_degrees;
-        subspace.col_degrees = vec<r2degree>(num_gens, X.row_degrees[0]);
+        R2Mat subspace = graded_subspace(X, ungraded_subspace);
         if (subspace.get_num_rows() != X.get_num_rows() || subspace.get_num_cols() != num_gens) {
             throw std::logic_error("malformed enumerated F2 subspace");
         }
@@ -250,6 +243,7 @@ void skyscraper_invariant_impl(const R2Mat& input,
         throw std::length_error("ambient rank exceeds configured max_rank");
     }
     
+    require_two_parameters(input);
     R2Mat X = input;
 
     if (X.get_num_rows() > 1 &&
@@ -345,7 +339,9 @@ GridResult fixed_grid_invariant(const std::vector<Presentation>& sources,
                                   ? HN_factors{item.factor}
                                   : split_into_intervals(item.factor);
                 for (const auto& piece : pieces) {
-                    output.corners.insert(output.corners.end(), piece.d1.col_degrees.begin(), piece.d1.col_degrees.end());
+                    for (int column = 0; column < piece.d1.get_num_cols(); ++column) {
+                        output.corners.push_back(piece.d1.real_col_degree(column));
+                    }
                     output.corner_offsets.push_back(output.corners.size());
                 }
                 output.staircase_offsets.push_back(output.corner_offsets.size() - 1);

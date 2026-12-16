@@ -1,6 +1,6 @@
 ---
 id: skyscraper-core
-scope: CMakeLists.txt hnf_at_origin.cpp include/hnf_at.hpp include/skyscraper_core.hpp include/uni_b1.hpp src/skyscraper_core.cpp src/uni_b1.cpp src/hnf_at.cpp tests/core_test.cpp
+scope: CMakeLists.txt hnf_at_origin.cpp include/dynamic_matrix_adapter.hpp include/hnf_at.hpp include/skyscraper_core.hpp include/uni_b1.hpp src/skyscraper_core.cpp src/uni_b1.cpp src/hnf_at.cpp tests/core_test.cpp
 status: active
 fuzz_commands:
   - cmake -S . -B build-core -DSKYSCRAPER_BUILD_CLI=OFF -DSKYSCRAPER_BUILD_TESTS=ON -DPERSISTENCE_ALGEBRA_DIR=../Persistence-Algebra && cmake --build build-core && ctest --test-dir build-core --output-on-failure
@@ -18,7 +18,7 @@ Search reconstructs the complete F2 Grassmannian for every current induced/quoti
 
 ## Result identity
 
-`fixed_grid_invariant` treats input presentations as indecomposable summands of one module. It emits one CSR record per caller grade, including empty grades. Local HN factors are globally slope-sorted with deterministic ties while retaining group IDs. Packed arrays retain slopes, ranks, groups, staircase pieces, and corners. Metadata records grids, measure bounds, maximum induced rank, rank cap, complete mode, algorithm, field, coordinate order, and backend revision. No dynamic option is exposed.
+`fixed_grid_invariant` treats input presentations as indecomposable summands of one module. Presentations are grid-backed `R2Mat`; corners and support areas read physical degrees through the shared grid embedding. It emits one CSR record per caller grade, including empty grades. Local HN factors are globally slope-sorted with deterministic ties while retaining group IDs. Packed arrays retain slopes, ranks, groups, staircase pieces, and corners. Metadata records grids, measure bounds, maximum induced rank, rank cap, complete mode, algorithm, field, coordinate order, and backend revision. No dynamic option is exposed.
 
 ## Landscape and serialization
 
