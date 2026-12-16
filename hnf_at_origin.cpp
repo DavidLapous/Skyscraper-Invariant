@@ -8,7 +8,6 @@ using namespace hnf;
 void hnf_at_origin(std::filesystem::path input_path, r2degree upper_bound) {
     
     R2PModule X(input_path.string());
-    int dim = X.num_of_gens();
     pair<r2degree> bounds = geometry_bounds(X.presentation());
     if(upper_bound != r2degree{0,0}){
         bounds.second = upper_bound;
@@ -17,7 +16,8 @@ void hnf_at_origin(std::filesystem::path input_path, r2degree upper_bound) {
         r2degree range = bounds.second - bounds.first;
         bounds.second = bounds.second + r2degree{padding*range[0], padding*range[1]};
     }
-    vec<vec<vec<SparseMatrix<int>>>> subspaces = sparse_seperated_grassmannians<int>(dim);
+    // skyscraper_invariant checks the rank before enumerating Grassmannians.
+    F2Subspaces subspaces;
     vec<HN_factors> result;
     skyscraper_invariant(X, result, subspaces, bounds);
     assert(result.size() == 1);

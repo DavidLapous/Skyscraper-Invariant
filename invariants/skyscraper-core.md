@@ -14,11 +14,11 @@ Finite rectangle has strict positive width and height. Normalized support area e
 
 ## F2 search
 
-Search reconstructs the complete F2 Grassmannian for every current induced/quotient rank, including ambient space. Induced rank above caller cap throws; original summand rank alone does not. Whole module's computed slope initializes search. Equal maximal slopes select the largest-rank candidate, which is the maximal sum because exhaustive enumeration contains that sum.
+Search reconstructs the complete F2 Grassmannian for every current induced/quotient rank, including ambient space. Induced rank above caller cap throws before any enumeration; original summand rank alone does not. Ranks zero and one never enumerate. Whole module's computed slope initializes search, so only proper nonzero subspaces are scored after it. Computed slopes compare exactly as doubles, larger first; only exactly equal slopes select the largest-rank candidate, which is the maximal sum because exhaustive enumeration contains that sum. The grid path owns its enumerated cache and never revalidates it. Entry points taking a caller cache validate it once per call through the needed rank, keep a valid cache as given, and replace a truncated, duplicated, or non-canonical one by a fresh enumeration.
 
 ## Result identity
 
-`fixed_grid_invariant` treats input presentations as indecomposable summands of one module. Presentations are grid-backed `R2Mat`; corners and support areas read physical degrees through the shared grid embedding. It emits one CSR record per caller grade, including empty grades. Local HN factors are globally slope-sorted with deterministic ties while retaining group IDs. Packed arrays retain slopes, ranks, groups, staircase pieces, and corners. Metadata records grids, measure bounds, maximum induced rank, rank cap, complete mode, algorithm, field, coordinate order, and backend revision. No dynamic option is exposed.
+`fixed_grid_invariant` treats input presentations as indecomposable summands of one module. Presentations are grid-backed `R2Mat`; corners and support areas read physical degrees through the shared grid embedding. It emits one CSR record per caller grade, including empty grades. Local HN factors are globally slope-sorted with deterministic ties while retaining group IDs. Packed arrays retain slopes, ranks, groups, staircase pieces, and corners. Metadata records grids, measure bounds, maximum induced rank, rank cap, complete mode, algorithm, field, coordinate order, and backend revision. Its slope tie tolerance is zero because slopes compare exactly. No dynamic option is exposed.
 
 ## Landscape and serialization
 
@@ -30,4 +30,4 @@ Legacy fixed-grid CLI path remains correctness oracle. Dynamic path remains lega
 
 Evidence: `tests/core_test.cpp`.
 
-Release tests cover clipped/negative areas, complete F2 counts through rank three, same-sized truncated-cache replacement, equal-slope maximal tied sum, actual rank-three HN decomposition, empty grades, rank-one direct sums, packed offsets, induced-rank caps, filtered landscapes, both legacy grid-index conventions, bounded HNF1 allocation, destination replacement and cleanup, and both sky formats.
+Release tests cover clipped/negative areas, complete F2 counts through rank three, same-sized truncated-cache replacement, equal-slope maximal tied sum, exact nearby versus equal slopes, rank caps and rank-zero/one shortcuts before cache use, duplicated/truncated/invalid caller caches against a cold-cache oracle, actual rank-three HN decomposition, rank-two factor pieces, empty grades, rank-one direct sums, packed offsets, induced-rank caps, filtered landscapes, both legacy grid-index conventions, bounded HNF1 allocation, destination replacement and cleanup, and both sky formats.

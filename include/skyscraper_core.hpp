@@ -29,7 +29,7 @@ struct GridResult {
   std::string field = "F2";
   std::string coordinate_order = "y-major,x-minor";
   std::string backend_revision = "bc8ad2593ded423cc230555d5d866b32cdf190de+multipers-core-v1";
-  double slope_tie_relative_tolerance = 1e-12;
+  double slope_tie_relative_tolerance = 0;  // computed slopes compare exactly
 
   std::vector<std::size_t> source_offsets;
   std::vector<double> slopes;
